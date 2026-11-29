@@ -31,7 +31,7 @@ def handle(db, settings, update, api, now=None):
         or str(message.get('from',{}).get('id'))!=str(settings['chat_id'])
         or message.get('from',{}).get('is_bot')
         or any(message.get(k) for k in ('forward_origin','forward_date','via_bot'))): return False
-    if (not raw or text.startswith('/') or text in {'tasks','todo','help','reboot','cancel'}
+    if (not raw or text.startswith('/') or text in {'tasks','todo','completed','help','reboot','cancel'}
         or re.fullmatch(r'[0-9]+(?:\s*,\s*[0-9]+)*',text)
         or re.fullmatch(r'(done|reopen)(?:\s+[0-9,\s]*)?',text)): return False
     if len(raw)>4000:
@@ -71,13 +71,47 @@ def step(messages):
     return json.loads(result.stdout)
 
 
+def numbered(rows):
+    counters={False:0,True:0}
+    result=[]
+    for row in rows:
+        item=dict(row)
+        state=bool(item['completed']);counters[state]+=1
+        item['number']=counters[state]
+        result.append(item)
+    return result
+
+
+def prepare_reply(db, owner, messages, answer):
+    view=answer.get('list_view','none')
+    current=messages[max(i for i,m in enumerate(messages) if m.get('role')=='user')+1:]
+    changed=any(m.get('role')=='tool' and (json.loads(m['content']).get('saved') or json.loads(m['content']).get('changed_ids')) for m in current)
+    if changed: view='active'
+    if view not in {'active','completed'}:
+        return [{'text':answer['content']}]
+    completed=view=='completed'
+    rows=tasks.checklist(db,owner,completed)
+    ids=[r['id'] for r in rows]
+    # The application owns all list numbering, including model replies.
+    # Discard accidental model-written numbered lines rather than leaking IDs.
+    prose='\n'.join(line for line in answer['content'].splitlines()
+                    if not re.match(r'^\s*(?:\[\d+\]|\d+[.)])',line)).strip()
+    parts=[]
+    for offset in range(0,max(1,len(rows)),8):
+        text=tasks.render(rows[offset:offset+8], 'Completed tasks' if completed else 'Your work checklist',
+                          offset=offset,completed=completed)
+        if offset==0 and prose: text=prose+'\n\n'+text
+        parts.append({'text':text,'ids':ids,'completed':completed})
+    return parts
+
+
 def execute(db, owner, request, name, args, read=False):
     if name=='list_tasks':
         if set(args)!={'include_completed'} or type(args['include_completed']) is not bool: raise ValueError()
         rows=db.execute('SELECT id,title,source,completed FROM work_tasks WHERE chat_id=? AND (? OR completed=0) ORDER BY id',
                         (owner,args['include_completed'])).fetchall()
         if len(rows)>200: raise ValueError('Use numbered list for large archives')
-        return {'tasks':[dict(r) for r in rows]}
+        return {'tasks':numbered(rows)}
     if not read: raise ValueError('Read tasks before changing them')
     if name=='add_tasks':
         if set(args)!={'tasks'} or not isinstance(args['tasks'],list) or not 1<=len(args['tasks'])<=30: raise ValueError()
@@ -88,7 +122,7 @@ def execute(db, owner, request, name, args, read=False):
         for draft in args['tasks']:
             db.execute('INSERT OR IGNORE INTO work_tasks(chat_id,input_id,title,source,source_key) VALUES (?,?,?,?,?)',
                 (owner,-request['id'],re.sub(r'\s+',' ',draft['title']).strip(),draft['source'],tasks.key(draft['source'])))
-        return {'saved':True,'tasks':[dict(r) for r in tasks.checklist(db,owner)]}
+        return {'saved':True,'tasks':numbered(tasks.checklist(db,owner))}
     if name in {'complete_tasks','reopen_tasks'}:
         if (set(args)!={'ids','source'} or not isinstance(args['source'],str)
             or not args['source'].strip() or args['source'] not in request['text']
@@ -107,8 +141,8 @@ def prefetch(db, owner, request_id):
     # Perform the mandatory owner-scoped read locally, before spending an AI
     # request. Tool results remain untrusted data in the model's input.
     opened=execute(db,owner,{},'list_tasks',{'include_completed':False})
-    completed=db.execute('SELECT id,title,source,completed FROM work_tasks WHERE chat_id=? AND completed=1 ORDER BY id DESC LIMIT 20',(owner,)).fetchall()
-    opened['recent_completed_tasks']=[dict(r) for r in completed]
+    completed=db.execute('SELECT id,title,source,completed,ROW_NUMBER() OVER (ORDER BY id) AS number FROM work_tasks WHERE chat_id=? AND completed=1 ORDER BY id DESC LIMIT 20',(owner,)).fetchall()
+    opened['recent_completed_tasks']=[dict(r) for r in sorted(completed,key=lambda r:r['id'])]
     opened['completed_archive_may_have_more']=True
     call_id='local_snapshot_'+str(request_id)
     return [{'role':'assistant','content':None,'tool_calls':[{
@@ -165,6 +199,7 @@ def tick(db, settings, api, now=None, respond=None):
                 db.commit()
                 return True
             if not isinstance(answer.get('content'),str) or not 1<=len(answer['content'].strip())<=3500: raise ValueError()
+            answer['delivery_parts']=prepare_reply(db,str(settings['chat_id']),messages,answer)
             messages.append(answer)
         except Exception as error:
             db.rollback()
@@ -175,7 +210,10 @@ def tick(db, settings, api, now=None, respond=None):
             messages.append({'role':'assistant','content':'I couldn’t finish that AI request. Your existing tasks are safe. Send tasks to view the current list, or try your message again.'})
         db.execute("UPDATE work_agent_requests SET messages=?,state='ready',next_attempt=0 WHERE id=?",(json.dumps(messages),row['id']));db.commit()
     try:
-        tasks.send(settings,api,messages[-1]['content'])
+        for part in messages[-1].get('delivery_parts',[{'text':messages[-1]['content']}]):
+            result=tasks.send(settings,api,part['text'])
+            if 'ids' in part:
+                tasks.remember_view(db,settings['chat_id'],result,part['ids'],part['completed'])
     except TelegramError as error:
         db.execute('UPDATE work_agent_requests SET next_attempt=? WHERE id=?',(now+max(30,error.retry_after),row['id']));db.commit()
         return

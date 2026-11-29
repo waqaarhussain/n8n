@@ -29,6 +29,13 @@ def init(db):
         ON work_tasks(chat_id,source_key) WHERE completed=0;
       CREATE TABLE IF NOT EXISTS work_digest_cache (
         fingerprint TEXT PRIMARY KEY, payload TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS task_views (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL,
+        message_id INTEGER NOT NULL, task_ids TEXT NOT NULL, completed INTEGER NOT NULL,
+        UNIQUE(chat_id,message_id));
+      CREATE TABLE IF NOT EXISTS task_number_commands (
+        chat_id TEXT NOT NULL, message_id INTEGER NOT NULL, reply TEXT NOT NULL,
+        PRIMARY KEY(chat_id,message_id));
       CREATE TABLE IF NOT EXISTS task_daily (
         chat_id TEXT NOT NULL, day TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0,
         next_attempt REAL NOT NULL DEFAULT 0, PRIMARY KEY(chat_id,day));
@@ -49,17 +56,45 @@ def checklist(db, chat_id, completed=False):
                       (str(chat_id),int(completed))).fetchall()
 
 
-def render(rows, heading='Work checklist', digest=None):
+def render(rows, heading='Work checklist', digest=None, offset=0, completed=False):
     if not rows:
-        return heading+'\nNothing outstanding ✅'
+        return heading+('\nNo completed tasks.' if completed else '\nNothing outstanding ✅')
     actions = {item['id']:item['text'] for item in digest['items']} if digest else {}
-    lines = [str(r['id'])+'. ☐ '+actions.get(r['id'],r['title']) for r in rows]
-    example = ','.join(str(r['id']) for r in rows[:2])
-    first = str(rows[0]['id'])
+    lines = [str(i)+'. '+('✓ ' if completed else '☐ ')+actions.get(r['id'],r['title']) for i,r in enumerate(rows,offset+1)]
+    example = ','.join(str(i) for i in range(offset+1,offset+1+min(2,len(rows))))
+    first = str(offset+1)
     help_text = ('Reply done '+first+' to mark it complete.' if len(rows)==1 else
                  'Reply done '+first+' or done '+example+' using the item numbers.')
+    if completed: help_text='Reply reopen '+first+' to restore that task.'
     overview = (digest['overview']+'\n\n') if digest else ''
     return heading+'\n\n'+overview+'\n'.join(lines)+'\n\n'+help_text+' Send tasks to view the list.'
+
+
+
+def remember_view(db, chat_id, result, ids, completed=False):
+    if not isinstance(result,dict) or type(result.get('message_id')) is not int: return
+    db.execute('INSERT OR REPLACE INTO task_views(chat_id,message_id,task_ids,completed) VALUES (?,?,?,?)',
+               (str(chat_id),result['message_id'],json.dumps(ids),int(completed)))
+    db.commit()
+
+
+def resolve_numbers(db, chat_id, numbers, completed=False, reply_to=None):
+    sql='SELECT task_ids,completed FROM task_views WHERE chat_id=?'
+    params=[str(chat_id)]
+    if reply_to is not None:
+        sql+=' AND message_id=?';params.append(reply_to)
+    else:
+        sql+=' AND completed=?';params.append(int(completed))
+    view=db.execute(sql+' ORDER BY id DESC LIMIT 1',params).fetchone()
+    if not view or bool(view['completed'])!=completed: raise ValueError('Show the list first')
+    ids=json.loads(view['task_ids'])
+    if any(type(n) is not int or n<1 or n>len(ids) for n in numbers): raise ValueError('Unknown number')
+    selected=[ids[n-1] for n in numbers]
+    if not selected: raise ValueError('No numbers')
+    rows=db.execute('SELECT id FROM work_tasks WHERE chat_id=? AND completed=? AND id IN ('+','.join('?' for _ in selected)+')',
+                    (str(chat_id),int(completed),*selected)).fetchall()
+    if len(rows)!=len(set(selected)): raise ValueError('The list changed')
+    return selected
 
 
 def fingerprint(chat_id, rows):
@@ -94,9 +129,9 @@ def validate_digest(value, rows):
     return value
 
 
-def send_checklist(db, settings, api, heading='Work checklist', ai_summary=True):
+def send_checklist(db, settings, api, heading='Work checklist', ai_summary=True, completed=False):
     init(db)
-    rows = checklist(db,settings['chat_id'])
+    rows = checklist(db,settings['chat_id'],completed)
     snapshot = fingerprint(settings['chat_id'],rows)
     messages = []
     for offset in range(0,max(1,len(rows)),8):
@@ -113,18 +148,20 @@ def send_checklist(db, settings, api, heading='Work checklist', ai_summary=True)
                 db.commit()
         except Exception:
             digest = None
-        text = render(batch,heading,digest)
+        text = render(batch,heading,digest,offset,completed)
         if batch and ai_summary and digest is None:
             text = text.replace(heading+'\n\n',heading+'\n\nAI summary unavailable. Here is your saved checklist.\n\n',1)
         messages.append(text)
     # A task can be completed while the AI request is in flight. Never send the
     # old summary or old checklist after the active set has changed.
-    current = checklist(db,settings['chat_id'])
+    current = checklist(db,settings['chat_id'],completed)
     if fingerprint(settings['chat_id'],current)!=snapshot:
         if not current: return
-        messages = [render(current[i:i+8],heading) for i in range(0,max(1,len(current)),8)]
+        rows=current
+        messages = [render(current[i:i+8],heading,offset=i,completed=completed) for i in range(0,max(1,len(current)),8)]
     for text in messages:
-        send(settings,api,text)
+        result=send(settings,api,text)
+        remember_view(db,settings['chat_id'],result,[r['id'] for r in rows],completed)
 
 
 def handle(db, settings, update, api, now=None):
@@ -148,16 +185,19 @@ def handle(db, settings, update, api, now=None):
     # Leave reboot, numeric selection and cancel exclusively to the reboot router.
     if re.fullmatch(r'/?reboot(?:@[a-z0-9_]+)?',text) or re.fullmatch(r'[0-9]+(?:\s*,\s*[0-9]+)*',text) or text in {'cancel','/cancel'}:
         return False
-    if text.startswith('/') and text not in {'/tasks','/todo','/done','/reopen','/help','/start'} and not text.startswith(('/done ','/reopen ')):
+    if text.startswith('/') and text not in {'/tasks','/todo','/completed','/done','/reopen','/help','/start'} and not text.startswith(('/done ','/reopen ')):
         return False
     init(db)
     if text in {'tasks','todo','/tasks','/todo'}:
         send_checklist(db,settings,api,ai_summary=False)
         return True
+    if text in {'completed','/completed'}:
+        send_checklist(db,settings,api,'Completed tasks',ai_summary=False,completed=True)
+        return True
     if text in {'help','/help','/start'}:
         send(settings,api,'Send rough work notes to add tasks. AI tidies the wording.\n'
              'tasks: outstanding list\ndone followed by task numbers: complete those tasks\n'
-             'reopen followed by a task number: restore that task\n'
+             'completed: completed list\nreopen followed by a completed-list number: restore that task\n'
              'Daily checklist: Monday–Friday, 09:30 UK time.\n'
              'pause / resume: stop or start weekday reminders.')
         return True
@@ -167,22 +207,31 @@ def handle(db, settings, update, api, now=None):
         if len(ids_text)>512 or not re.fullmatch(r'[0-9]+(?:\s*,\s*[0-9]+)*',ids_text):
             send(settings,api,'Use done or reopen followed by the task numbers shown in your checklist, separated by commas.')
             return True
-        ids = sorted({int(x.strip()) for x in ids_text.split(',')})
-        rows = db.execute('SELECT * FROM work_tasks WHERE chat_id=? AND id IN ('+','.join('?' for _ in ids)+')',
-                          (str(settings['chat_id']),*ids)).fetchall()
-        if len(rows)!=len(ids):
-            send(settings,api,'One or more task numbers were not found. Send tasks to check the list. Nothing changed.')
-            return True
+        numbers = sorted({int(x.strip()) for x in ids_text.split(',')})
         completing = match.group(1)=='done'
+        saved=db.execute('SELECT reply FROM task_number_commands WHERE chat_id=? AND message_id=?',
+                         (str(settings['chat_id']),message['message_id'])).fetchone()
+        if saved:
+            send(settings,api,saved['reply'])
+            send_checklist(db,settings,api,ai_summary=False)
+            return True
+        try:
+            ids=resolve_numbers(db,settings['chat_id'],numbers,completed=not completing,
+                                reply_to=(message.get('reply_to_message') or {}).get('message_id'))
+        except ValueError:
+            send(settings,api,'Those numbers are missing or the list has changed. Send '+('tasks' if completing else 'completed')+' for the current numbered list. Nothing changed.')
+            return True
+        reply=('Completed ✅ ' if completing else 'Reopened: ')+', '.join(map(str,numbers))
         try:
             db.executemany('UPDATE work_tasks SET completed=? WHERE id=? AND chat_id=?',
                            [(int(completing),i,str(settings['chat_id'])) for i in ids])
+            db.execute('INSERT INTO task_number_commands VALUES (?,?,?)',(str(settings['chat_id']),message['message_id'],reply))
             db.commit()
         except sqlite3.IntegrityError:
             db.rollback()
             send(settings,api,'A matching task is already open. Nothing changed; send tasks to check the list.')
             return True
-        send(settings,api,('Completed ✅ ' if completing else 'Reopened: ')+', '.join(map(str,ids)))
+        send(settings,api,reply)
         send_checklist(db,settings,api,ai_summary=False)
         return True
     if len(raw)>MAX_NOTES or len([x for x in raw.splitlines() if x.strip()])>30:

@@ -118,9 +118,9 @@ def response_call():
             'name':'list_tasks','arguments':json.dumps({'include_completed':False})}
 
 
-def response_text(text):
+def response_text(text, list_view="none"):
     return {'type':'message','id':'msg_1','role':'assistant','status':'completed',
-            'content':[{'type':'output_text','text':text,'annotations':[]}]}
+            'content':[{'type':'output_text','text':json.dumps({'reply':text,'list_view':list_view}),'annotations':[]}]}
 
 
 def test_responses_roundtrip_preserves_reasoning_calls_and_private_tool_results(state,monkeypatch):
@@ -238,14 +238,14 @@ def test_plain_list_question_finishes_in_one_model_call_with_fresh_owner_snapsho
         assert payload['tool_choice']=='auto'
         snapshot=json.loads(payload['input'][-1]['output'])
         assert len(snapshot['tasks'])==1 and snapshot['tasks'][0]['id']==1
-        return httpx.Response(200,json=provider_response([response_text('1. Supplier spreadsheet for Alex.')]))
+        return httpx.Response(200,json=provider_response([response_text('Here is your current work.', 'active')]))
     real_client=httpx.Client
     monkeypatch.setattr(bridge.httpx,'Client',lambda **kwargs:real_client(transport=httpx.MockTransport(transport),**kwargs))
     monkeypatch.setattr(agent,'step',lambda messages:bridge.agent_step({'ai':{'api_key':'private'}},messages))
     agent.drain(db,SETTINGS,api)
     assert len(requests)==1
     assert db.execute('SELECT state FROM work_agent_requests').fetchone()[0]=='done'
-    assert api.call_args.args[2]['text']=='1. Supplier spreadsheet for Alex.'
+    assert '1. ☐ Supplier spreadsheet' in api.call_args.args[2]['text']
 
 
 def test_mutation_uses_prefetched_read_and_drains_without_idle_delays(state,monkeypatch):
@@ -281,3 +281,46 @@ def test_drain_stops_on_delivery_retry_without_repeating_model_or_mutation(state
     assert db.execute('SELECT state FROM work_agent_requests').fetchone()[0]=='ready'
     agent.drain(db,SETTINGS,api)
     assert responses.call_count==2
+
+
+def test_agent_list_uses_canonical_numbers_and_numeric_command_maps_delivered_reply(state):
+    db,api=state
+    for i in (3,6,7):
+        db.execute('INSERT INTO work_tasks(id,chat_id,input_id,title,source,source_key) VALUES (?,\'123\',1,?,?,?)',
+                   (i,'Action '+str(i),'Action '+str(i),'action '+str(i)))
+    db.commit()
+    agent.handle(db,SETTINGS,message('What is on my list?'),api)
+    run(db,api,{'role':'assistant','content':'Your work is below.\n[3] WRONG OLD NUMBER', 'list_view':'active'})
+    text=api.call_args.args[2]['text']
+    assert '1. ☐ Action 3' in text and '2. ☐ Action 6' in text and '3. ☐ Action 7' in text
+    assert 'WRONG OLD NUMBER' not in text
+    tasks.handle(db,SETTINGS,message('done 2',2),api)
+    assert [r['id'] for r in tasks.checklist(db,'123')]==[3,7]
+
+
+def test_agent_snapshot_exposes_separate_number_and_internal_id_and_mutation_reshuffles(state):
+    db,api=state
+    db.execute("INSERT INTO work_tasks(id,chat_id,input_id,title,source,source_key) VALUES (6,'123',1,'Supplier spreadsheet','supplier spreadsheet','supplier spreadsheet')");db.commit()
+    snapshot=json.loads(agent.prefetch(db,'123',1)[-1]['content'])
+    assert snapshot['tasks'][0]['id']==6 and snapshot['tasks'][0]['number']==1
+    agent.handle(db,SETTINGS,message('I finished number 1'),api)
+    run(db,api,call('complete_tasks',{'ids':[6],'source':'I finished number 1'}),
+        {'role':'assistant','content':'Completed the spreadsheet.','list_view':'none'})
+    assert not tasks.checklist(db,'123')
+    assert 'Nothing outstanding' in api.call_args.args[2]['text']
+
+
+def test_completed_snapshot_number_matches_full_archive_not_recent_slice(state):
+    db,api=state
+    for i in range(1,26):
+        db.execute("INSERT INTO work_tasks(id,chat_id,input_id,title,source,source_key,completed) VALUES (?,'123',1,?,?,?,1)",(i,str(i),str(i),str(i)))
+    db.commit()
+    rows=json.loads(agent.prefetch(db,'123',1)[-1]['content'])['recent_completed_tasks']
+    assert len(rows)==20 and rows[0]['id']==6 and rows[0]['number']==6
+
+
+def test_agent_structured_reply_schema_limits_model_to_summary_and_view():
+    schema=bridge.AgentReply.model_json_schema()
+    assert schema['additionalProperties'] is False
+    assert set(schema['required'])=={'reply','list_view'}
+    assert schema['properties']['list_view']['enum']==['active','completed','none']
