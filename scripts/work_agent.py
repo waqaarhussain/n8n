@@ -103,6 +103,26 @@ def execute(db, owner, request, name, args, read=False):
     raise ValueError('Unknown tool')
 
 
+def prefetch(db, owner, request_id):
+    # Perform the mandatory owner-scoped read locally, before spending an AI
+    # request. Tool results remain untrusted data in the model's input.
+    opened=execute(db,owner,{},'list_tasks',{'include_completed':False})
+    completed=db.execute('SELECT id,title,source,completed FROM work_tasks WHERE chat_id=? AND completed=1 ORDER BY id DESC LIMIT 20',(owner,)).fetchall()
+    opened['recent_completed_tasks']=[dict(r) for r in completed]
+    opened['completed_archive_may_have_more']=True
+    call_id='local_snapshot_'+str(request_id)
+    return [{'role':'assistant','content':None,'tool_calls':[{
+        'id':call_id,'type':'function','function':{'name':'list_tasks','arguments':'{"include_completed":false}'}}]},
+        {'role':'tool','tool_call_id':call_id,'content':json.dumps(opened)}]
+
+
+def drain(db, settings, api):
+    # Continue runnable tool steps without an idle poll delay between them.
+    # tick persists each step before returning, including delivery retries.
+    for _ in range(9):
+        if not tick(db,settings,api): break
+
+
 def tick(db, settings, api, now=None, respond=None):
     now=time.time() if now is None else now
     init(db)
@@ -120,6 +140,8 @@ def tick(db, settings, api, now=None, respond=None):
     if row['state']!='ready':
         db.execute('UPDATE work_agent_requests SET next_attempt=? WHERE id=?',(now+90,row['id']));db.commit()
         try:
+            if row['steps']==0:
+                messages += prefetch(db,str(settings['chat_id']),row['id'])
             if row['steps']>=8: raise ValueError('Step limit')
             answer=(respond or step)(messages)
             if answer.get('role')!='assistant': raise ValueError()
@@ -141,7 +163,7 @@ def tick(db, settings, api, now=None, respond=None):
                 # crash cannot replay a change whose result was not persisted.
                 db.execute('UPDATE work_agent_requests SET messages=?,steps=steps+1,next_attempt=0 WHERE id=?',(json.dumps(messages),row['id']))
                 db.commit()
-                return
+                return True
             if not isinstance(answer.get('content'),str) or not 1<=len(answer['content'].strip())<=3500: raise ValueError()
             messages.append(answer)
         except Exception as error:
@@ -158,3 +180,4 @@ def tick(db, settings, api, now=None, respond=None):
         db.execute('UPDATE work_agent_requests SET next_attempt=? WHERE id=?',(now+max(30,error.retry_after),row['id']));db.commit()
         return
     db.execute("UPDATE work_agent_requests SET state='done' WHERE id=?",(row['id'],));db.commit()
+    return True
