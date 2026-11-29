@@ -508,11 +508,12 @@ The original bot retains VPS controls and workflow alerts; it no longer captures
 work notes or sends work reminders. A restart after the scheduled
 time can deliver that day's missed reminder once; earlier days are not replayed.
 
-Send `tasks` to view the current list, `done 1,2` to complete those stable task IDs,
-and `reopen 1` to restore an item. Completed items disappear from future reminders.
-Numbers are permanent IDs, so adding or completing another task never renumbers
-older messages. Natural completion requests also work, such as ‘I finished the
-supplier spreadsheet’; numbered `done` and `reopen` commands remain available. The work bot has no reboot-command
+Send `tasks` to view the current list and `done 1,2` to complete those displayed
+items. Send `completed` for the completed archive and `reopen 1` to restore its
+first item. Completed items disappear from future reminders. Visible list numbers
+restart at 1 and remain consecutive after changes; permanent IDs stay internal.
+Natural completion requests also work, such as ‘I finished the supplier spreadsheet’;
+numbered `done` and `reopen` commands remain available. The work bot has no reboot
 router and cannot execute VPS controls.
 
 Create a **new** bot with BotFather, then run:
@@ -586,3 +587,16 @@ wakes on new owner messages and drains runnable tool steps immediately instead
 of waiting two seconds between them. GPT-6.1 Sol stays on supported low reasoning;
 no paid acceleration tier or model switch is enabled. Actual response time still
 depends on the provider and network.
+
+
+The bot renders canonical numbered lists itself, including conversational replies,
+scheduled briefings and long lists split across messages. GPT supplies the natural
+overview/confirmation and chooses the active/completed view, but never supplies
+the displayed numbers. Task snapshots include both an internal `id` for tools and
+a visible `number`. Successful mutations always show the newly numbered active list.
+Delivered Telegram message IDs retain their exact number-to-task mapping privately.
+Bare numbered commands use the latest delivered list for that view; replying to an
+older list uses that message's mapping. Missing, completed or stale targets fail
+without affecting another task. Command mutations and message deduplication commit
+together, so replaying `done 2` cannot complete the next task after renumbering.
+No stored task IDs, source notes or completion history are rewritten.

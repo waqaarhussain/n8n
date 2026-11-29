@@ -61,7 +61,8 @@ def test_ai_tidy_additive_and_done_ids_stay_stable(state):
     tasks.handle(db,SETTINGS,message('done '+str(ids[0]),2),api,NOW)
     capture(state,'New board follow-up',3)
     assert [r['id'] for r in tasks.checklist(db,'123')]==[ids[1],ids[2],ids[2]+1]
-    tasks.handle(db,SETTINGS,message('reopen '+str(ids[0]),4),api,NOW)
+    tasks.handle(db,SETTINGS,message('completed',4),api,NOW)
+    tasks.handle(db,SETTINGS,message('reopen 1',5),api,NOW)
     assert tasks.checklist(db,'123')[0]['id']==ids[0]
     assert 'reply_markup' not in calls[-1]
     assert 'parse_mode' not in calls[-1]
@@ -226,16 +227,16 @@ def test_owner_notes_are_not_lost_due_to_delivery_delay_or_clock_skew(state,date
     assert calls[-1]['text'].startswith('Notes saved')
 
 
-def test_completion_hint_uses_visible_stable_ids_not_a_fixed_example(state):
+def test_completion_hint_uses_sequential_positions_not_database_ids(state):
     db,calls,api=state
     capture(state)
     rows=tasks.checklist(db,'123')
     text=tasks.render(rows[:2])
     assert 'done 1,2' in text and 'done 1,3' not in text
     text=tasks.render(rows[1:2])
-    assert 'Reply done 2 to mark it complete.' in text and 'done 1' not in text
+    assert 'Reply done 1 to mark it complete.' in text
     text=tasks.render([rows[0],rows[2]])
-    assert 'done 1,3' in text
+    assert 'done 1,2' in text and 'done 1,3' not in text
 
 
 def test_ai_briefing_preserves_detail_and_is_cached_for_unchanged_tasks(state,monkeypatch):
@@ -326,3 +327,86 @@ def test_model_briefing_requires_all_supplied_ids_and_source_evidence(monkeypatc
     value['items'][0]['id']=3
     response.json.return_value={'choices':[{'message':{'content':json.dumps(value)}}]}
     with pytest.raises(ValueError):extraction.summarise_tasks({'ai':{'api_key':'private'}},data)
+
+
+def seed_gapped(db, count=3):
+    identities=[3,6,7]+list(range(10,10+max(0,count-3)))
+    for i in identities[:count]:
+        db.execute('INSERT INTO work_tasks(id,chat_id,input_id,title,source,source_key) VALUES (?,\'123\',1,?,?,?)',
+                   (i,'Action '+str(i),'Action '+str(i),'action '+str(i)))
+    db.commit()
+
+
+def test_display_positions_reshuffle_after_completion_and_addition(state):
+    db,calls,api=state;seed_gapped(db)
+    tasks.handle(db,SETTINGS,message('tasks'),api,NOW)
+    assert '1. ☐ Action 3' in calls[-1]['text']
+    assert '2. ☐ Action 6' in calls[-1]['text']
+    assert '3. ☐ Action 7' in calls[-1]['text']
+    tasks.handle(db,SETTINGS,message('done 2',2),api,NOW)
+    assert [r['id'] for r in tasks.checklist(db,'123')]==[3,7]
+    assert '2. ☐ Action 7' in calls[-1]['text'] and '3. ☐' not in calls[-1]['text']
+    capture(state,'Another action',3)
+    assert '3. ☐ Another action' in calls[-1]['text']
+    assert db.execute('SELECT id FROM work_tasks WHERE completed=1').fetchone()[0]==6
+
+
+def test_replayed_number_command_does_not_complete_next_renumbered_item(state):
+    db,calls,api=state;seed_gapped(db)
+    tasks.handle(db,SETTINGS,message('tasks'),api,NOW)
+    command=message('done 2',2)
+    tasks.handle(db,SETTINGS,command,api,NOW)
+    tasks.handle(db,SETTINGS,command,api,NOW)
+    assert [r['id'] for r in tasks.checklist(db,'123')]==[3,7]
+    # A new message intentionally applies to the new list's item 2.
+    tasks.handle(db,SETTINGS,message('done 2',3),api,NOW)
+    assert [r['id'] for r in tasks.checklist(db,'123')]==[3]
+
+
+def test_reply_to_old_list_resolves_original_item_and_rejects_closed_target(state):
+    db,calls,api=state;seed_gapped(db)
+    tasks.handle(db,SETTINGS,message('tasks'),api,NOW)
+    original=db.execute('SELECT message_id FROM task_views ORDER BY id DESC LIMIT 1').fetchone()[0]
+    tasks.handle(db,SETTINGS,message('done 1',2),api,NOW)
+    tasks.handle(db,SETTINGS,message('done 2',3,reply_to_message={'message_id':original}),api,NOW)
+    assert [r['id'] for r in tasks.checklist(db,'123')]==[7]
+    tasks.handle(db,SETTINGS,message('done 2',4,reply_to_message={'message_id':original}),api,NOW)
+    assert [r['id'] for r in tasks.checklist(db,'123')]==[7]
+    assert 'Nothing changed' in calls[-1]['text']
+
+
+def test_numbered_command_requires_delivered_view_and_invalid_batch_changes_nothing(state):
+    db,calls,api=state;seed_gapped(db)
+    tasks.handle(db,SETTINGS,message('done 1'),api,NOW)
+    assert len(tasks.checklist(db,'123'))==3
+    tasks.handle(db,SETTINGS,message('tasks',2),api,NOW)
+    tasks.handle(db,SETTINGS,message('done 1,99',3),api,NOW)
+    assert len(tasks.checklist(db,'123'))==3
+
+
+def test_completed_numbering_and_reopen_use_archive_positions(state):
+    db,calls,api=state;seed_gapped(db)
+    db.execute('UPDATE work_tasks SET completed=1 WHERE id IN (3,6)');db.commit()
+    tasks.handle(db,SETTINGS,message('completed'),api,NOW)
+    assert '1. ✓ Action 3' in calls[-1]['text'] and '2. ✓ Action 6' in calls[-1]['text']
+    tasks.handle(db,SETTINGS,message('reopen 2',2),api,NOW)
+    assert [r['id'] for r in tasks.checklist(db,'123')]==[6,7]
+    assert '1. ☐ Action 6' in calls[-1]['text'] and '2. ☐ Action 7' in calls[-1]['text']
+
+
+def test_long_list_numbers_continue_across_chunks_and_map_global_positions(state):
+    db,calls,api=state;seed_gapped(db,12)
+    tasks.handle(db,SETTINGS,message('tasks'),api,NOW)
+    assert '9. ☐ Action 15' in calls[-1]['text']
+    tasks.handle(db,SETTINGS,message('done 9',2),api,NOW)
+    assert db.execute('SELECT completed FROM work_tasks WHERE id=15').fetchone()[0]==1
+
+
+def test_number_command_send_failure_replay_never_repeats_mutation(state):
+    db,calls,api=state;seed_gapped(db)
+    tasks.handle(db,SETTINGS,message('tasks'),api,NOW)
+    fail=MagicMock(side_effect=tg.TelegramError(429,30))
+    command=message('done 2',2)
+    with pytest.raises(tg.TelegramError):tasks.handle(db,SETTINGS,command,fail,NOW)
+    tasks.handle(db,SETTINGS,command,api,NOW)
+    assert [r['id'] for r in tasks.checklist(db,'123')]==[3,7]
