@@ -567,3 +567,12 @@ Replies waiting for Telegram delivery retry without calling the model again.
 Each request allows at most eight model steps, with one tool call per step.
 The agent uses the existing API key and consumes that account's API credits.
 Existing installations only need `sudo update-live`; no token re-entry is needed.
+
+
+The conversational agent uses the Responses API, which GPT-6.1 Sol requires for
+function tools. Requests use low reasoning effort for responsiveness. Encrypted
+reasoning items, function calls and their results are replayed in order within
+each turn with `store: false`; only plain delivered exchanges enter the next
+turn's recent-history window. Status and the service journal report fixed error
+categories such as `HTTP_401`, `HTTP_429`, `API_TIMEOUT` or `BRIDGE_EXECUTION`,
+without provider bodies, credentials or work notes.

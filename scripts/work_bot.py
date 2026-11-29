@@ -238,7 +238,9 @@ def status():
             print('Last poll: '+(str(round(max(0,time.time()-poll)))+' seconds ago' if poll else 'not recorded'))
             print('Updates seen: '+str(health['seen'])+' | Rejected: '+str(health['rejected'])+' | Last: '+(health['last_reason'] or 'none'))
             work_agent.init(db)
-            print('Work AI model: gpt-6.1-sol')
+            print('Work AI model: gpt-6.1-sol | Responses API')
+            failure=db.execute("SELECT error_code FROM work_agent_requests WHERE error_code!='' ORDER BY id DESC LIMIT 1").fetchone()
+            print('Last agent error: '+(failure[0] if failure else 'none'))
             print('Agent requests: '+str([tuple(r) for r in db.execute('SELECT state,count(*) FROM work_agent_requests GROUP BY state')]))
             print('Note batches: '+str([tuple(r) for r in db.execute('SELECT state,count(*) FROM task_inputs GROUP BY state')]))
 

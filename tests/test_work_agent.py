@@ -1,5 +1,7 @@
 import json
 import sqlite3
+import httpx
+import subprocess
 from unittest.mock import MagicMock
 
 import pytest
@@ -107,16 +109,99 @@ def test_queued_followup_receives_previous_answer_and_no_provider_for_shortcuts(
         assert not agent.handle(db,SETTINGS,message(text,3),api)
 
 
-def test_agent_provider_uses_pinned_model_existing_key_and_tools(monkeypatch):
-    response=MagicMock();response.json.return_value={'choices':[{'message':call('list_tasks',{'include_completed':False})}]}
+def provider_response(output):
+    return {'status':'completed','output':output}
+
+
+def response_call():
+    return {'type':'function_call','id':'fc_1','call_id':'call_1',
+            'name':'list_tasks','arguments':json.dumps({'include_completed':False})}
+
+
+def response_text(text):
+    return {'type':'message','id':'msg_1','role':'assistant','status':'completed',
+            'content':[{'type':'output_text','text':text,'annotations':[]}]}
+
+
+def test_responses_roundtrip_preserves_reasoning_calls_and_private_tool_results(state,monkeypatch):
+    db,api=state;seed(db)
+    reasoning={'type':'reasoning','id':'rs_1','summary':[],'encrypted_content':'encrypted-private-state'}
+    requests=[]
+    def transport(request):
+        assert request.url.path=='/v1/responses', 'GPT-6.1 tool calls require Responses'
+        payload=json.loads(request.content);requests.append(payload)
+        assert payload['model']=='gpt-6.1-sol' and payload['store'] is False
+        assert payload['reasoning']=={'effort':'low'}
+        assert payload['include']==['reasoning.encrypted_content']
+        assert payload['parallel_tool_calls'] is False
+        assert {t['name'] for t in payload['tools']}=={'list_tasks','add_tasks','complete_tasks','reopen_tasks'}
+        assert all('function' not in t and t['strict'] is True for t in payload['tools'])
+        if len(requests)==1:
+            assert payload['tool_choice']=={'type':'function','name':'list_tasks'}
+            return httpx.Response(200,json=provider_response([reasoning,response_call()]))
+        assert payload['tool_choice']=='auto'
+        assert payload['input'][-3:-1]==[reasoning,response_call()]
+        result=payload['input'][-1]
+        assert result['type']=='function_call_output' and result['call_id']=='call_1'
+        assert json.loads(result['output'])['tasks'][0]['title']=='Supplier spreadsheet'
+        return httpx.Response(200,json=provider_response([response_text('Complete the supplier spreadsheet for Alex.')]))
+    real_client=httpx.Client
+    monkeypatch.setattr(bridge.httpx,'Client',lambda **kwargs:real_client(transport=httpx.MockTransport(transport),**kwargs))
+    agent.handle(db,SETTINGS,message('What reminders have I got?'),api)
+    respond=lambda messages:bridge.agent_step({'ai':{'api_key':'private','model':'school-model'}},messages)
+    agent.tick(db,SETTINGS,api,100,respond);agent.tick(db,SETTINGS,api,100,respond)
+    assert len(requests)==2
+    assert api.call_args.args[2]['text']=='Complete the supplier spreadsheet for Alex.'
+    assert len(tasks.checklist(db,'123'))==1
+
+
+def test_legacy_tool_messages_can_resume_on_responses(monkeypatch):
+    response=MagicMock();response.json.return_value=provider_response([response_text('There are no tasks.')])
     client=MagicMock();client.__enter__.return_value.post.return_value=response
     monkeypatch.setattr(bridge.httpx,'Client',MagicMock(return_value=client))
-    assert bridge.agent_step({'ai':{'api_key':'private','model':'school-model'}},[{'role':'user','content':'My tasks?'}])['tool_calls']
-    args=client.__enter__.return_value.post.call_args.kwargs
-    assert args['headers']['Authorization']=='Bearer private'
-    assert args['json']['model']=='gpt-6.1-sol'
-    assert args['json']['parallel_tool_calls'] is False
-    assert {t['function']['name'] for t in args['json']['tools']}=={'list_tasks','add_tasks','complete_tasks','reopen_tasks'}
+    messages=[{'role':'user','content':'My tasks?'},call('list_tasks',{'include_completed':False}),
+              {'role':'tool','tool_call_id':'call1','content':'{"tasks":[]}'}]
+    assert bridge.agent_step({'ai':{'api_key':'private'}},messages)['content']=='There are no tasks.'
+    payload=client.__enter__.return_value.post.call_args.kwargs['json']
+    assert payload['input'][-2]['type']=='function_call'
+    assert payload['input'][-1]['call_id']=='call1'
+
+
+@pytest.mark.parametrize('output',[
+    [{'type':'function_call','id':'fc1','call_id':'c1','name':'reboot','arguments':'{}'}],
+    [response_call(),response_call()],
+    [{'type':'message','content':[{'type':'refusal','refusal':'No'}]}],
+])
+def test_invalid_responses_never_reach_tools(monkeypatch,output):
+    response=MagicMock();response.json.return_value=provider_response(output)
+    client=MagicMock();client.__enter__.return_value.post.return_value=response
+    monkeypatch.setattr(bridge.httpx,'Client',MagicMock(return_value=client))
+    with pytest.raises(ValueError):bridge.agent_step({'ai':{'api_key':'private'}},[{'role':'user','content':'Hi'}])
+
+
+def test_bridge_diagnostics_are_allowlisted_and_never_echo_raw_stderr(monkeypatch):
+    result=subprocess.CompletedProcess([],1,stdout='',stderr='private token and notes\nWORK_AI_ERROR:HTTP_400\n')
+    monkeypatch.setattr(agent.subprocess,'run',lambda *args,**kwargs:result)
+    with pytest.raises(agent.AgentError,match='^HTTP_400$'):agent.step([{'role':'user','content':'Hi'}])
+    result.stderr='private token and notes'
+    with pytest.raises(agent.AgentError,match='^BRIDGE_EXECUTION$'):agent.step([])
+
+
+def test_safe_failure_code_in_status_and_log_without_raw_exception(state,capsys):
+    db,api=state
+    agent.handle(db,SETTINGS,message('My tasks?'),api)
+    run(db,api,agent.AgentError('HTTP_401'))
+    assert db.execute('SELECT error_code FROM work_agent_requests').fetchone()[0]=='HTTP_401'
+    assert 'Work agent unavailable (HTTP_401).' in capsys.readouterr().out
+
+
+def test_provider_http_error_classification_never_prints_body():
+    request=httpx.Request('POST','https://api.openai.com/v1/responses')
+    response=httpx.Response(400,request=request,text='private content')
+    error=httpx.HTTPStatusError('private message',request=request,response=response)
+    assert bridge.error_code(error)=='HTTP_400'
+    assert bridge.error_code(httpx.ReadTimeout('private'))=='API_TIMEOUT'
+    assert bridge.error_code(ValueError('private'))=='INVALID_RESPONSE'
 
 
 def test_bad_multi_add_rolls_back_all_and_ambiguous_reply_changes_nothing(state):
