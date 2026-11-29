@@ -21,6 +21,7 @@ CONFIG = Path('config/work-telegram.json')
 STATE = Path('data/work-telegram.sqlite3')
 MAIN_CONFIG = Path('config/telegram.json')
 MAIN_STATE = Path('data/telegram.sqlite3')
+CAPTURE_WAKE = threading.Event()
 
 
 def configure():
@@ -175,6 +176,7 @@ def poll(db, value, api, now=None):
                 work_tasks.send(value,api,'Weekday reminders '+('ON' if value['work_reminders'] else 'OFF')+'. Notes and task commands still work.')
             elif not work_agent.handle(db,value,update,api,observed) and not work_tasks.handle(db,value,update,api,observed) and text:
                 work_tasks.send(value,api,'This bot is for work notes. Send tasks, or use done/reopen followed by task numbers. VPS controls are in your other bot.')
+            CAPTURE_WAKE.set()
             reason = 'OWNER_MESSAGE'
         # Persist the cursor after processing. A crash must not silently discard
         # an owner note. Capture deduplication and task commands tolerate replay.
@@ -189,17 +191,21 @@ def poll(db, value, api, now=None):
 def worker(kind):
     while True:
         try:
+            if kind=='capture': CAPTURE_WAKE.clear()
             value = settings()
             if value.get('token') and value.get('chat_id'):
                 with closing(shared.database()) as db:
                     if kind=='capture':
-                        work_agent.tick(db,value,shared.api)
+                        work_agent.drain(db,value,shared.api)
                         work_tasks.capture_tick(db,value,shared.api)
                     else:
                         work_tasks.reminder_tick(db,value,shared.api)
         except Exception as error:
             print('Work bot '+kind+' unavailable ('+type(error).__name__+'); retrying.',flush=True)
-        time.sleep(2)
+        if kind=='capture':
+            CAPTURE_WAKE.wait(2)
+        else:
+            time.sleep(2)
 
 
 def monitor():

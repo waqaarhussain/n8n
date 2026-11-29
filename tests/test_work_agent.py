@@ -137,7 +137,8 @@ def test_responses_roundtrip_preserves_reasoning_calls_and_private_tool_results(
         assert {t['name'] for t in payload['tools']}=={'list_tasks','add_tasks','complete_tasks','reopen_tasks'}
         assert all('function' not in t and t['strict'] is True for t in payload['tools'])
         if len(requests)==1:
-            assert payload['tool_choice']=={'type':'function','name':'list_tasks'}
+            assert payload['tool_choice']=='auto'
+            assert json.loads(payload['input'][-1]['output'])['tasks'][0]['title']=='Supplier spreadsheet'
             return httpx.Response(200,json=provider_response([reasoning,response_call()]))
         assert payload['tool_choice']=='auto'
         assert payload['input'][-3:-1]==[reasoning,response_call()]
@@ -223,3 +224,60 @@ def test_tool_change_and_progress_are_one_transaction_even_if_save_fails(state):
     run(db,api,call('add_tasks',{'tasks':[{'title':'Supplier update','source':'supplier update'}]}))
     assert not tasks.checklist(db,'123')
     assert 'couldn’t finish' in api.call_args.args[2]['text']
+
+
+
+def test_plain_list_question_finishes_in_one_model_call_with_fresh_owner_snapshot(state,monkeypatch):
+    db,api=state
+    agent.handle(db,SETTINGS,message('What reminders have I got?'),api)
+    # A queued request sees changes made after receipt, not old conversation data.
+    seed(db);seed(db,'999')
+    requests=[]
+    def transport(request):
+        payload=json.loads(request.content);requests.append(payload)
+        assert payload['tool_choice']=='auto'
+        snapshot=json.loads(payload['input'][-1]['output'])
+        assert len(snapshot['tasks'])==1 and snapshot['tasks'][0]['id']==1
+        return httpx.Response(200,json=provider_response([response_text('1. Supplier spreadsheet for Alex.')]))
+    real_client=httpx.Client
+    monkeypatch.setattr(bridge.httpx,'Client',lambda **kwargs:real_client(transport=httpx.MockTransport(transport),**kwargs))
+    monkeypatch.setattr(agent,'step',lambda messages:bridge.agent_step({'ai':{'api_key':'private'}},messages))
+    agent.drain(db,SETTINGS,api)
+    assert len(requests)==1
+    assert db.execute('SELECT state FROM work_agent_requests').fetchone()[0]=='done'
+    assert api.call_args.args[2]['text']=='1. Supplier spreadsheet for Alex.'
+
+
+def test_mutation_uses_prefetched_read_and_drains_without_idle_delays(state,monkeypatch):
+    db,api=state;seed(db)
+    agent.handle(db,SETTINGS,message('I finished the spreadsheet'),api)
+    responses=MagicMock(side_effect=[
+        call('complete_tasks',{'ids':[1],'source':'I finished the spreadsheet'}),
+        {'role':'assistant','content':'Completed the spreadsheet.'}])
+    monkeypatch.setattr(agent,'step',responses)
+    agent.drain(db,SETTINGS,api)
+    assert responses.call_count==2
+    assert not tasks.checklist(db,'123')
+    assert db.execute('SELECT state FROM work_agent_requests').fetchone()[0]=='done'
+
+
+def test_prefetch_keeps_completed_separate_and_scoped_to_owner(state):
+    db,api=state;seed(db);seed(db,'999')
+    db.execute('UPDATE work_tasks SET completed=1 WHERE chat_id=?',('123',));db.commit()
+    snapshot=json.loads(agent.prefetch(db,'123',1)[-1]['content'])
+    assert snapshot['tasks']==[]
+    assert [r['id'] for r in snapshot['recent_completed_tasks']]==[1]
+
+
+def test_drain_stops_on_delivery_retry_without_repeating_model_or_mutation(state,monkeypatch):
+    db,api=state;seed(db)
+    agent.handle(db,SETTINGS,message('I finished the spreadsheet'),api)
+    responses=MagicMock(side_effect=[call('complete_tasks',{'ids':[1],'source':'I finished the spreadsheet'}),
+                                    {'role':'assistant','content':'Completed.'}])
+    monkeypatch.setattr(agent,'step',responses)
+    api.side_effect=TelegramError(429,retry_after=60)
+    agent.drain(db,SETTINGS,api)
+    assert responses.call_count==2 and not tasks.checklist(db,'123')
+    assert db.execute('SELECT state FROM work_agent_requests').fetchone()[0]=='ready'
+    agent.drain(db,SETTINGS,api)
+    assert responses.call_count==2

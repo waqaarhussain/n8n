@@ -576,3 +576,13 @@ each turn with `store: false`; only plain delivered exchanges enter the next
 turn's recent-history window. Status and the service journal report fixed error
 categories such as `HTTP_401`, `HTTP_429`, `API_TIMEOUT` or `BRIDGE_EXECUTION`,
 without provider bodies, credentials or work notes.
+
+
+For lower latency, the host preloads an owner-scoped snapshot of all outstanding
+and the twenty most recently completed tasks as a local tool result before the
+first model call. Ordinary list questions can therefore finish in one model call.
+Older completed items remain available through `list_tasks`. The capture worker
+wakes on new owner messages and drains runnable tool steps immediately instead
+of waiting two seconds between them. GPT-6.1 Sol stays on supported low reasoning;
+no paid acceleration tier or model switch is enabled. Actual response time still
+depends on the provider and network.

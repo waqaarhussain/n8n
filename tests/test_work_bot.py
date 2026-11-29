@@ -202,3 +202,14 @@ def test_rejection_diagnostics_do_not_expose_notes_or_account_ids(state,capsys):
     assert 'CHAT_MISMATCH' in output
     assert 'private meeting details' not in output and '999' not in output
     assert db.execute('SELECT rejected FROM work_bot_health').fetchone()[0]==1
+
+
+
+def test_owner_message_wakes_capture_worker_without_waiting_for_poll_timer(state):
+    db,_=state
+    bot.CAPTURE_WAKE.clear()
+    def api(token,method,payload):
+        return [update('My reminders?')] if method=='getUpdates' else {'message_id':10}
+    bot.poll(db,VALUE,api,NOW)
+    assert bot.CAPTURE_WAKE.is_set()
+    bot.CAPTURE_WAKE.clear()

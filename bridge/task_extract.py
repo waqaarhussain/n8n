@@ -122,6 +122,9 @@ def agent_step(settings, messages):
     if not ai.get('api_key') or not isinstance(messages,list) or not 1<=len(messages)<=30:
         raise ValueError('Invalid agent request')
     prompt = '''You are the owner's private work task assistant. Converse naturally and concisely.
+A fresh owner-scoped task snapshot is already supplied as a list_tasks tool result.
+Answer directly from that snapshot. Do not call list_tasks again unless the question needs older
+completed items not included there. Use mutation tools only when the owner requests a change.
 Use tools to read and change the real checklist. Questions about reminders/tasks are read requests,
 NEVER notes to add. Read list_tasks before answering any question about saved work or completing or
 reopening a task. Match by stable ID or an unambiguous description; ask if multiple tasks match.
