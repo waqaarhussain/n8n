@@ -1,0 +1,145 @@
+"""Bounded, persisted work-task agent. The model never receives database access."""
+import json
+import re
+import sqlite3
+import subprocess
+import time
+
+import work_tasks as tasks
+from telegram_errors import TelegramError
+
+
+def init(db):
+    tasks.init(db)
+    db.execute('''CREATE TABLE IF NOT EXISTS work_agent_requests (
+      id INTEGER PRIMARY KEY, chat_id TEXT NOT NULL, message_id INTEGER NOT NULL,
+      text TEXT NOT NULL, messages TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
+      next_attempt REAL NOT NULL DEFAULT 0, steps INTEGER NOT NULL DEFAULT 0,
+      UNIQUE(chat_id,message_id))''')
+    db.commit()
+
+
+def handle(db, settings, update, api, now=None):
+    message = update.get('message') or {}
+    raw = message.get('text','').strip()
+    text = raw.casefold()
+    # The owner gate also runs in work_bot.poll. Keep this boundary safe alone.
+    if (message.get('chat',{}).get('type')!='private'
+        or str(message.get('chat',{}).get('id'))!=str(settings['chat_id'])
+        or str(message.get('from',{}).get('id'))!=str(settings['chat_id'])
+        or message.get('from',{}).get('is_bot')
+        or any(message.get(k) for k in ('forward_origin','forward_date','via_bot'))): return False
+    if (not raw or text.startswith('/') or text in {'tasks','todo','help','reboot','cancel'}
+        or re.fullmatch(r'[0-9]+(?:\s*,\s*[0-9]+)*',text)
+        or re.fullmatch(r'(done|reopen)(?:\s+[0-9,\s]*)?',text)): return False
+    if len(raw)>4000:
+        tasks.send(settings,api,'Please split your message into chunks of up to 4,000 characters.')
+        return True
+    init(db)
+    # Only completed exchanges enter conversational context. All tool work is
+    # persisted separately; retries resume it without replaying mutations.
+    previous = db.execute("SELECT text,messages FROM work_agent_requests WHERE chat_id=? AND state='done' ORDER BY id DESC LIMIT 3",
+                          (str(settings['chat_id']),)).fetchall()
+    history=[]
+    for row in reversed(previous):
+        history += [{'role':'user','content':row['text']},json.loads(row['messages'])[-1]]
+    history.append({'role':'user','content':raw})
+    added=db.execute('INSERT OR IGNORE INTO work_agent_requests(chat_id,message_id,text,messages) VALUES (?,?,?,?)',
+                     (str(settings['chat_id']),message['message_id'],raw,json.dumps(history))).rowcount
+    db.commit()
+    if added:
+        # Immediate acknowledgement without incorrectly claiming tasks were added.
+        tasks.send(settings,api,'On it…')
+    return True
+
+
+def step(messages):
+    result=subprocess.run(['docker','compose','exec','-T','school-bridge','python','task_extract.py'],
+        input=json.dumps({'mode':'agent','messages':messages}),text=True,check=True,
+        stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=55)
+    return json.loads(result.stdout)
+
+
+def execute(db, owner, request, name, args, read=False):
+    if name=='list_tasks':
+        if set(args)!={'include_completed'} or type(args['include_completed']) is not bool: raise ValueError()
+        rows=db.execute('SELECT id,title,source,completed FROM work_tasks WHERE chat_id=? AND (? OR completed=0) ORDER BY id',
+                        (owner,args['include_completed'])).fetchall()
+        if len(rows)>200: raise ValueError('Use numbered list for large archives')
+        return {'tasks':[dict(r) for r in rows]}
+    if not read: raise ValueError('Read tasks before changing them')
+    if name=='add_tasks':
+        if set(args)!={'tasks'} or not isinstance(args['tasks'],list) or not 1<=len(args['tasks'])<=30: raise ValueError()
+        for draft in args['tasks']:
+            if (set(draft)!={'title','source'} or not isinstance(draft['title'],str)
+                or not 1<=len(draft['title'].strip())<=180 or not isinstance(draft['source'],str)
+                or not draft['source'].strip() or draft['source'] not in request['text']): raise ValueError()
+        for draft in args['tasks']:
+            db.execute('INSERT OR IGNORE INTO work_tasks(chat_id,input_id,title,source,source_key) VALUES (?,?,?,?,?)',
+                (owner,-request['id'],re.sub(r'\s+',' ',draft['title']).strip(),draft['source'],tasks.key(draft['source'])))
+        return {'saved':True,'tasks':[dict(r) for r in tasks.checklist(db,owner)]}
+    if name in {'complete_tasks','reopen_tasks'}:
+        if (set(args)!={'ids','source'} or not isinstance(args['source'],str)
+            or not args['source'].strip() or args['source'] not in request['text']
+            or not isinstance(args['ids'],list) or not 1<=len(args['ids'])<=30
+            or any(type(i) is not int for i in args['ids'])): raise ValueError()
+        ids=sorted(set(args['ids']))
+        rows=db.execute('SELECT id FROM work_tasks WHERE chat_id=? AND id IN ('+','.join('?' for _ in ids)+')',(owner,*ids)).fetchall()
+        if len(rows)!=len(ids): raise ValueError('Unknown task')
+        db.executemany('UPDATE work_tasks SET completed=? WHERE chat_id=? AND id=?',
+            [(int(name=='complete_tasks'),owner,i) for i in ids])
+        return {'changed_ids':ids,'completed':name=='complete_tasks'}
+    raise ValueError('Unknown tool')
+
+
+def tick(db, settings, api, now=None, respond=None):
+    now=time.time() if now is None else now
+    init(db)
+    # FIFO: a follow-up must not overtake the request it refers to.
+    row=db.execute("SELECT * FROM work_agent_requests WHERE chat_id=? AND state!='done' ORDER BY id LIMIT 1",
+                   (str(settings['chat_id']),)).fetchone()
+    if not row or row['next_attempt']>now: return
+    messages=json.loads(row['messages'])
+    if row['steps']==0 and row['state']!='ready':
+        previous=db.execute("SELECT text,messages FROM work_agent_requests WHERE chat_id=? AND state='done' AND id<? ORDER BY id DESC LIMIT 3",(str(settings['chat_id']),row['id'])).fetchall()
+        messages=[]
+        for previous_row in reversed(previous):
+            messages += [{'role':'user','content':previous_row['text']},json.loads(previous_row['messages'])[-1]]
+        messages.append({'role':'user','content':row['text']})
+    if row['state']!='ready':
+        db.execute('UPDATE work_agent_requests SET next_attempt=? WHERE id=?',(now+90,row['id']));db.commit()
+        try:
+            if row['steps']>=8: raise ValueError('Step limit')
+            answer=(respond or step)(messages)
+            if answer.get('role')!='assistant': raise ValueError()
+            calls=answer.get('tool_calls') or []
+            if calls:
+                if len(calls)!=1: raise ValueError()
+                call=calls[0];args=json.loads(call['function']['arguments'])
+                read=any(m.get('role')=='tool' and json.loads(m['content']).get('tasks') is not None for m in messages)
+                db.execute('SAVEPOINT agent_tool')
+                try:
+                    result=execute(db,str(settings['chat_id']),row,call['function']['name'],args,read)
+                    db.execute('RELEASE agent_tool')
+                except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):
+                    db.execute('ROLLBACK TO agent_tool');db.execute('RELEASE agent_tool')
+                    result={'error':'Nothing changed. Invalid, unknown or conflicting tasks; ask the owner to clarify.'}
+                messages += [answer,{'role':'tool','tool_call_id':call['id'],'content':json.dumps(result)}]
+                # Tool mutations and their results commit together. A process
+                # crash cannot replay a change whose result was not persisted.
+                db.execute('UPDATE work_agent_requests SET messages=?,steps=steps+1,next_attempt=0 WHERE id=?',(json.dumps(messages),row['id']))
+                db.commit()
+                return
+            if not isinstance(answer.get('content'),str) or not 1<=len(answer['content'].strip())<=3500: raise ValueError()
+            messages.append(answer)
+        except Exception:
+            db.rollback()
+            # Never turn questions into tasks when the provider is unavailable.
+            messages.append({'role':'assistant','content':'I couldn’t finish that AI request. Your existing tasks are safe. Send tasks to view the current list, or try your message again.'})
+        db.execute("UPDATE work_agent_requests SET messages=?,state='ready',next_attempt=0 WHERE id=?",(json.dumps(messages),row['id']));db.commit()
+    try:
+        tasks.send(settings,api,messages[-1]['content'])
+    except TelegramError as error:
+        db.execute('UPDATE work_agent_requests SET next_attempt=? WHERE id=?',(now+max(30,error.retry_after),row['id']));db.commit()
+        return
+    db.execute("UPDATE work_agent_requests SET state='done' WHERE id=?",(row['id'],));db.commit()

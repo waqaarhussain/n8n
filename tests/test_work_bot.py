@@ -6,6 +6,7 @@ import pytest
 import telegram as shared
 import work_bot as bot
 import work_tasks as tasks
+import work_agent as agent
 import reboot_menu
 
 NOW=1_800_000_000
@@ -143,8 +144,8 @@ def test_work_poll_captures_notes_and_keeps_main_database_untouched(state):
         if method=='getUpdates':return [update('Supplier follow-up')]
         calls.append(payload);return {'message_id':9}
     bot.poll(db,VALUE,api,NOW)
-    assert db.execute('SELECT text FROM task_inputs').fetchone()[0]=='Supplier follow-up'
-    assert calls[-1]['text'].startswith('Notes saved')
+    assert db.execute('SELECT text FROM work_agent_requests').fetchone()[0]=='Supplier follow-up'
+    assert calls[-1]['text']=='On it…'
     assert bot.MAIN_STATE.read_bytes()==before
 
 
@@ -170,7 +171,7 @@ def test_queued_owner_notes_survive_old_or_future_telegram_timestamps(state):
         if method=='getUpdates':return items
         calls.append(payload);return {'message_id':10}
     bot.poll(db,VALUE,api,NOW)
-    assert db.execute('SELECT count(*) FROM task_inputs').fetchone()[0]==2
+    assert db.execute('SELECT count(*) FROM work_agent_requests').fetchone()[0]==2
     assert len(calls)==2
     assert db.execute('SELECT seen,rejected,last_reason FROM work_bot_health').fetchone()[:]==(2,0,'OWNER_MESSAGE')
 
@@ -178,7 +179,7 @@ def test_queued_owner_notes_survive_old_or_future_telegram_timestamps(state):
 def test_failed_capture_does_not_advance_update_cursor(state,monkeypatch):
     db,_=state
     capture=MagicMock(side_effect=sqlite3.OperationalError('private-text'))
-    monkeypatch.setattr(tasks,'handle',capture)
+    monkeypatch.setattr(agent,'handle',capture)
     api=MagicMock(return_value=[update('Meeting action',10)])
     with pytest.raises(sqlite3.OperationalError):bot.poll(db,VALUE,api,NOW)
     assert db.execute('SELECT offset FROM work_bot_control').fetchone()[0]==0

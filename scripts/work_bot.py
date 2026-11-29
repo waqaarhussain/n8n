@@ -15,6 +15,7 @@ import time
 import telegram as shared
 from telegram_errors import TelegramError
 import work_tasks
+import work_agent
 
 CONFIG = Path('config/work-telegram.json')
 STATE = Path('data/work-telegram.sqlite3')
@@ -172,7 +173,7 @@ def poll(db, value, api, now=None):
                 value['work_reminders'] = text.lstrip('/')=='resume'
                 shared.save_config(value)
                 work_tasks.send(value,api,'Weekday reminders '+('ON' if value['work_reminders'] else 'OFF')+'. Notes and task commands still work.')
-            elif not work_tasks.handle(db,value,update,api,observed) and text:
+            elif not work_agent.handle(db,value,update,api,observed) and not work_tasks.handle(db,value,update,api,observed) and text:
                 work_tasks.send(value,api,'This bot is for work notes. Send tasks, or use done/reopen followed by task numbers. VPS controls are in your other bot.')
             reason = 'OWNER_MESSAGE'
         # Persist the cursor after processing. A crash must not silently discard
@@ -191,8 +192,11 @@ def worker(kind):
             value = settings()
             if value.get('token') and value.get('chat_id'):
                 with closing(shared.database()) as db:
-                    tick = work_tasks.capture_tick if kind=='capture' else work_tasks.reminder_tick
-                    tick(db,value,shared.api)
+                    if kind=='capture':
+                        work_agent.tick(db,value,shared.api)
+                        work_tasks.capture_tick(db,value,shared.api)
+                    else:
+                        work_tasks.reminder_tick(db,value,shared.api)
         except Exception as error:
             print('Work bot '+kind+' unavailable ('+type(error).__name__+'); retrying.',flush=True)
         time.sleep(2)
@@ -233,6 +237,9 @@ def status():
             health = db.execute('SELECT * FROM work_bot_health WHERE id=1').fetchone()
             print('Last poll: '+(str(round(max(0,time.time()-poll)))+' seconds ago' if poll else 'not recorded'))
             print('Updates seen: '+str(health['seen'])+' | Rejected: '+str(health['rejected'])+' | Last: '+(health['last_reason'] or 'none'))
+            work_agent.init(db)
+            print('Work AI model: gpt-6.1-sol')
+            print('Agent requests: '+str([tuple(r) for r in db.execute('SELECT state,count(*) FROM work_agent_requests GROUP BY state')]))
             print('Note batches: '+str([tuple(r) for r in db.execute('SELECT state,count(*) FROM task_inputs GROUP BY state')]))
 
 

@@ -195,14 +195,14 @@ def test_pausing_reminders_keeps_notes_and_manual_list_working(state):
     assert 'Supplier update' in calls[-1]['text']
 
 
-def test_ai_uses_existing_model_and_key_with_evidence_validation(monkeypatch):
+def test_ai_pins_work_model_and_reuses_key_with_evidence_validation(monkeypatch):
     response=MagicMock()
     response.json.return_value={'choices':[{'message':{'content':json.dumps({'tasks':[{'title':'Supplier update','source':'Supplier update'}]})}}]}
     client=MagicMock();client.__enter__.return_value.post.return_value=response
     monkeypatch.setattr(extraction.httpx,'Client',MagicMock(return_value=client))
     assert extraction.extract_tasks({'ai':{'api_key':'private','model':'existing-model'}},'Supplier update')==[{'title':'Supplier update','source':'Supplier update'}]
     post=client.__enter__.return_value.post
-    assert post.call_args.kwargs['json']['model']=='existing-model'
+    assert post.call_args.kwargs['json']['model']=='gpt-6.1-sol'
     response.json.return_value={'choices':[{'message':{'content':json.dumps({'tasks':[{'title':'Invented','source':'absent'}]})}}]}
     with pytest.raises(ValueError):extraction.extract_tasks({'ai':{'api_key':'private'}},'Supplier update')
 
@@ -321,7 +321,7 @@ def test_model_briefing_requires_all_supplied_ids_and_source_evidence(monkeypatc
     result=extraction.summarise_tasks({'ai':{'api_key':'private','model':'existing-model'}},data)
     assert result==value
     post=client.__enter__.return_value.post.call_args.kwargs
-    assert post['json']['model']=='existing-model'
+    assert post['json']['model']=='gpt-6.1-sol'
     assert json.loads(post['json']['messages'][1]['content'])==data
     value['items'][0]['id']=3
     response.json.return_value={'choices':[{'message':{'content':json.dumps(value)}}]}
