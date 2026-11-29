@@ -489,9 +489,15 @@ it reports that verification timed out. Notification retries never repeat a rebo
 A separate private work bot accepts informal work notes as ordinary messages,
 including several actions in one message. It saves the original text privately,
 acknowledges receipt immediately, then uses the bridge's existing OpenAI API key
-and model to tidy and split the notes into tasks. AI only writes task wording;
-it cannot mark tasks complete, alter schedules or execute actions. If AI is
-unavailable, the bot keeps the original note lines as checklist items and says so.
+with `gpt-6.1-sol` pinned for work capture, conversation and briefings. The school
+workflow keeps its own configured model. Natural questions such as ‘What reminders
+have I got?’ read the live checklist instead of saving the question as a task.
+The agent has four bounded tools: list, add, complete and reopen tasks. It reads
+the checklist before acting, preserves source evidence for additions and changes,
+and asks for clarification when a reference is ambiguous. It cannot change the
+schedule or control servers. If the AI request fails, it explains the failure
+and leaves the original message privately saved; `tasks` and numbered commands
+still work. Retry the message when the AI is available.
 
 Outstanding tasks arrive **Monday–Friday at 09:30 Europe/London**, including UK
 summer-time changes. Nothing is sent for an empty checklist. Notes, task status,
@@ -505,7 +511,8 @@ time can deliver that day's missed reminder once; earlier days are not replayed.
 Send `tasks` to view the current list, `done 1,2` to complete those stable task IDs,
 and `reopen 1` to restore an item. Completed items disappear from future reminders.
 Numbers are permanent IDs, so adding or completing another task never renumbers
-older messages. Task commands require `done` or `reopen`. The work bot has no reboot-command
+older messages. Natural completion requests also work, such as ‘I finished the
+supplier spreadsheet’; numbered `done` and `reopen` commands remain available. The work bot has no reboot-command
 router and cannot execute VPS controls.
 
 Create a **new** bot with BotFather, then run:
@@ -550,3 +557,13 @@ the stale briefing before delivery. Manual `tasks`/completion replies remain fas
 using a matching cached briefing or the current plain checklist. The one-off test
 command uses the same AI briefing function as the weekday reminders. Completion
 examples are generated from the real IDs shown in each message.
+
+
+Conversational requests receive an immediate neutral acknowledgement, then run in
+an independent worker so polling remains responsive. The last three delivered
+exchanges provide bounded conversational context. Tool results and task mutations
+commit atomically; interrupted requests resume without repeating saved changes.
+Replies waiting for Telegram delivery retry without calling the model again.
+Each request allows at most eight model steps, with one tool call per step.
+The agent uses the existing API key and consumes that account's API credits.
+Existing installations only need `sudo update-live`; no token re-entry is needed.
