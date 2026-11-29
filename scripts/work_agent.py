@@ -16,6 +16,8 @@ def init(db):
       text TEXT NOT NULL, messages TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
       next_attempt REAL NOT NULL DEFAULT 0, steps INTEGER NOT NULL DEFAULT 0,
       UNIQUE(chat_id,message_id))''')
+    if 'error_code' not in {r[1] for r in db.execute('PRAGMA table_info(work_agent_requests)')}:
+        db.execute("ALTER TABLE work_agent_requests ADD COLUMN error_code TEXT NOT NULL DEFAULT ''")
     db.commit()
 
 
@@ -42,7 +44,7 @@ def handle(db, settings, update, api, now=None):
                           (str(settings['chat_id']),)).fetchall()
     history=[]
     for row in reversed(previous):
-        history += [{'role':'user','content':row['text']},json.loads(row['messages'])[-1]]
+        history += [{'role':'user','content':row['text']},{'role':'assistant','content':json.loads(row['messages'])[-1]['content']}]
     history.append({'role':'user','content':raw})
     added=db.execute('INSERT OR IGNORE INTO work_agent_requests(chat_id,message_id,text,messages) VALUES (?,?,?,?)',
                      (str(settings['chat_id']),message['message_id'],raw,json.dumps(history))).rowcount
@@ -53,10 +55,19 @@ def handle(db, settings, update, api, now=None):
     return True
 
 
+class AgentError(Exception):
+    def __init__(self, code):
+        self.code=code
+        super().__init__(code)
+
+
 def step(messages):
     result=subprocess.run(['docker','compose','exec','-T','school-bridge','python','task_extract.py'],
-        input=json.dumps({'mode':'agent','messages':messages}),text=True,check=True,
+        input=json.dumps({'mode':'agent','messages':messages}),text=True,check=False,
         stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=55)
+    if result.returncode:
+        found=re.search(r'^WORK_AI_ERROR:(HTTP_[1-5][0-9]{2}|API_TIMEOUT|API_CONNECTION|INVALID_RESPONSE|BRIDGE_ERROR)$',result.stderr or '',re.MULTILINE)
+        raise AgentError(found.group(1) if found else 'BRIDGE_EXECUTION')
     return json.loads(result.stdout)
 
 
@@ -104,7 +115,7 @@ def tick(db, settings, api, now=None, respond=None):
         previous=db.execute("SELECT text,messages FROM work_agent_requests WHERE chat_id=? AND state='done' AND id<? ORDER BY id DESC LIMIT 3",(str(settings['chat_id']),row['id'])).fetchall()
         messages=[]
         for previous_row in reversed(previous):
-            messages += [{'role':'user','content':previous_row['text']},json.loads(previous_row['messages'])[-1]]
+            messages += [{'role':'user','content':previous_row['text']},{'role':'assistant','content':json.loads(previous_row['messages'])[-1]['content']}]
         messages.append({'role':'user','content':row['text']})
     if row['state']!='ready':
         db.execute('UPDATE work_agent_requests SET next_attempt=? WHERE id=?',(now+90,row['id']));db.commit()
@@ -133,8 +144,11 @@ def tick(db, settings, api, now=None, respond=None):
                 return
             if not isinstance(answer.get('content'),str) or not 1<=len(answer['content'].strip())<=3500: raise ValueError()
             messages.append(answer)
-        except Exception:
+        except Exception as error:
             db.rollback()
+            code=error.code if isinstance(error,AgentError) else 'REQUEST_FAILED'
+            print('Work agent unavailable ('+code+').',flush=True)
+            db.execute('UPDATE work_agent_requests SET error_code=? WHERE id=?',(code,row['id']))
             # Never turn questions into tasks when the provider is unavailable.
             messages.append({'role':'assistant','content':'I couldn’t finish that AI request. Your existing tasks are safe. Send tasks to view the current list, or try your message again.'})
         db.execute("UPDATE work_agent_requests SET messages=?,state='ready',next_attempt=0 WHERE id=?",(json.dumps(messages),row['id']));db.commit()
