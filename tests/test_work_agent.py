@@ -127,3 +127,14 @@ def test_bad_multi_add_rolls_back_all_and_ambiguous_reply_changes_nothing(state)
         {'role':'assistant','content':'Which supplier update do you mean?'})
     assert not tasks.checklist(db,'123')
     assert 'Nothing changed' in db.execute('SELECT messages FROM work_agent_requests').fetchone()[0]
+
+
+def test_tool_change_and_progress_are_one_transaction_even_if_save_fails(state):
+    db,api=state
+    agent.handle(db,SETTINGS,message('supplier update'),api)
+    run(db,api,call('list_tasks',{'include_completed':False}))
+    db.execute("""CREATE TRIGGER reject_progress BEFORE UPDATE OF messages ON work_agent_requests
+        WHEN NEW.steps > OLD.steps BEGIN SELECT RAISE(ABORT,'simulated disk failure'); END""");db.commit()
+    run(db,api,call('add_tasks',{'tasks':[{'title':'Supplier update','source':'supplier update'}]}))
+    assert not tasks.checklist(db,'123')
+    assert 'couldn’t finish' in api.call_args.args[2]['text']

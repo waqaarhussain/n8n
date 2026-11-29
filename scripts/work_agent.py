@@ -117,6 +117,7 @@ def tick(db, settings, api, now=None, respond=None):
                 if len(calls)!=1: raise ValueError()
                 call=calls[0];args=json.loads(call['function']['arguments'])
                 read=any(m.get('role')=='tool' and json.loads(m['content']).get('tasks') is not None for m in messages)
+                db.execute('BEGIN IMMEDIATE')
                 db.execute('SAVEPOINT agent_tool')
                 try:
                     result=execute(db,str(settings['chat_id']),row,call['function']['name'],args,read)
