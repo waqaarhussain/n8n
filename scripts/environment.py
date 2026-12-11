@@ -7,6 +7,13 @@ import re
 import secrets
 
 
+def default_image():
+    version=(Path(__file__).resolve().parents[1]/'engine/n8n-version').read_text().strip()
+    if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',version):
+        raise SystemExit('Invalid tested n8n version')
+    return 'docker.n8n.io/n8nio/n8n:'+version
+
+
 def web_settings(host):
     host = host.strip().lower()
     ip_mode = False
@@ -36,7 +43,11 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--image')
     parser.add_argument('--web', action='store_true')
+    parser.add_argument('--default-image', action='store_true')
     args = parser.parse_args()
+    if args.default_image:
+        print(default_image())
+        return
     path = Path('.env')
     if args.image:
         if not re.fullmatch(r'[a-zA-Z0-9./_-]+@sha256:[0-9a-f]{64}', args.image):
@@ -48,7 +59,7 @@ def main():
             values = dict(line.split('=',1) for line in path.read_text().splitlines()
                           if line and not line.startswith('#') and '=' in line)
         else:
-            values = {'N8N_IMAGE': 'docker.n8n.io/n8nio/n8n:stable',
+            values = {'N8N_IMAGE': default_image(),
                       'POSTGRES_PASSWORD': secrets.token_hex(32),
                       'N8N_ENCRYPTION_KEY': secrets.token_hex(32)}
         print('The n8n web UI can use HTTPS on your public IPv4, or a DNS hostname.')

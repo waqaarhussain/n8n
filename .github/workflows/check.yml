@@ -4,6 +4,12 @@ permissions:
   contents: read
 jobs:
   verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        n8n: ['3.5.6', '2.50.9']
+    env:
+      TEST_N8N_IMAGE: docker.n8n.io/n8nio/n8n:${{ matrix.n8n }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -14,9 +20,9 @@ jobs:
       - run: python -m pytest -q
       - run: node --test tests/test_fast_mail.cjs
       - name: Verify fast pickup against the actual n8n IMAP transport
-        run: docker run --rm --entrypoint node -e N8N_FAST_MAIL_TEST=1 -v "$PWD/engine/fast-mail.cjs:/opt/n8n-fast-mail.cjs:ro" -v "$PWD/tests:/tests:ro" docker.n8n.io/n8nio/n8n:2.47.5 /tests/fast_mail_smoke.cjs
+        run: docker run --rm --entrypoint node -e N8N_FAST_MAIL_TEST=1 -v "$PWD/engine/fast-mail.cjs:/opt/n8n-fast-mail.cjs:ro" -v "$PWD/tests:/tests:ro" "$TEST_N8N_IMAGE" /tests/fast_mail_smoke.cjs
       - name: Verify maintenance nodes and execution serialization against actual n8n
-        run: docker run --rm --entrypoint node -v "$PWD/tests:/tests:ro" -v "$PWD/workflows:/workflows:ro" docker.n8n.io/n8nio/n8n:2.47.5 /tests/vps_node_smoke.cjs > /tmp/vps-execution.json
+        run: docker run --rm --entrypoint node -v "$PWD/tests:/tests:ro" -v "$PWD/workflows:/workflows:ro" "$TEST_N8N_IMAGE" /tests/vps_node_smoke.cjs > /tmp/vps-execution.json
       - name: Verify restricted reboot setup and multi-server summary with real n8n dependencies
         run: |
           python - <<'PYCODE'
@@ -26,7 +32,7 @@ jobs:
           servers = [{'id': f'{n:012x}', 'name': f'Server {n}', 'credential_id': f'Cred{n}', 'credential_name': f'Cred {n}', 'is_n8n_host': n == 3} for n in (1,2,3)]
           json.dump(vps.build_workflow(servers), open('/tmp/vps-generated.json', 'w'))
           PYCODE
-          docker run --rm --entrypoint node -v "$PWD/tests:/tests:ro" -v "$PWD/scripts:/scripts:ro" -v "$PWD/engine:/engine:ro" -v /tmp/vps-generated.json:/tmp/vps-generated.json:ro docker.n8n.io/n8nio/n8n:2.47.5 /tests/vps_setup_smoke.cjs > /tmp/vps-multi-execution.json
+          docker run --rm --entrypoint node -v "$PWD/tests:/tests:ro" -v "$PWD/scripts:/scripts:ro" -v "$PWD/engine:/engine:ro" -v /tmp/vps-generated.json:/tmp/vps-generated.json:ro "$TEST_N8N_IMAGE" /tests/vps_setup_smoke.cjs > /tmp/vps-multi-execution.json
           python - <<'PYCODE'
           import sys
           sys.path.insert(0, 'scripts')
@@ -34,13 +40,15 @@ jobs:
           assert telegram.reboot_names(open('/tmp/vps-multi-execution.json').read()) == ['Server 1', 'Server 3']
           PYCODE
       - run: bash -n bootstrap.sh install.sh scripts/n8n-live scripts/telegram-monitor.sh scripts/work-bot-monitor.sh
-      - run: POSTGRES_PASSWORD=test N8N_ENCRYPTION_KEY=test N8N_IMAGE=docker.n8n.io/n8nio/n8n:stable docker compose config --quiet
+      - run: POSTGRES_PASSWORD=test N8N_ENCRYPTION_KEY=test N8N_IMAGE="$TEST_N8N_IMAGE" docker compose config --quiet
       - run: docker build -t school-bridge-test bridge
       - name: Verify task extraction module is shipped in the bridge image
         run: |
           docker run --rm school-bridge-test python -c 'from task_extract import Drafts, Digest; assert Drafts.model_validate({"tasks": []}).tasks == []; assert Digest.model_json_schema()["additionalProperties"] is False'
       - name: Verify PDF, scanned PDF OCR and Word attachment extraction
         run: docker run --rm -v "$PWD/tests:/tests:ro" school-bridge-test python /tests/document_smoke.py
+      - name: Verify real n8n migrations, helpers and backup restore
+        run: sudo --preserve-env=TEST_N8N_IMAGE,CI "$(command -v python)" tests/engine_restore_smoke.py
       - name: Verify stats pause, resume and reset in PostgreSQL
         run: |
           docker run -d --rm --name n8n-stats-test -e POSTGRES_PASSWORD=test postgres:16-alpine
@@ -65,7 +73,7 @@ jobs:
         env:
           POSTGRES_PASSWORD: test
           N8N_ENCRYPTION_KEY: test
-          N8N_IMAGE: docker.n8n.io/n8nio/n8n:stable
+          N8N_IMAGE: ${{ env.TEST_N8N_IMAGE }}
         run: |
           mkdir -p config data
           docker compose -f compose.yml -f compose.setup.yml run --rm --no-deps --user 0:0 --build school-bridge python -c 'from setup import save; from app import CONFIG; import json; save({"smoke_test": True, "inout": {"recipients": [{"api_key": "old-test"}]}}); assert json.loads(CONFIG.read_text())["smoke_test"] is True'
