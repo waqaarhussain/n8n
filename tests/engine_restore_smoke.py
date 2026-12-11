@@ -110,7 +110,10 @@ with tempfile.TemporaryDirectory() as temporary:
         for filename,payload,kind in (('workflow.json',workflow,'workflow'),('credential.json',credential,'credentials')):
             compose('exec','-T','n8n','sh','-c','cat > /tmp/'+filename,input=json.dumps(payload),text=True)
             compose('exec','-T','n8n','n8n','import:'+kind,'--input=/tmp/'+filename)
-        maintenance={**workflow,'id':'VpsWeeklyUpdatesV1','name':'Maintenance restore smoke'}
+        maintenance={**workflow,'id':'VpsWeeklyUpdatesV1','name':'Maintenance restore smoke',
+                     'nodes':[{'id':'schedule','name':'Inert yearly test','type':'n8n-nodes-base.scheduleTrigger',
+                               'typeVersion':1.2,'position':[0,0],
+                               'parameters':{'rule':{'interval':[{'field':'cronExpression','expression':'0 0 1 1 *'}]}}}]}
         compose('exec','-T','n8n','sh','-c','cat > /tmp/maintenance.json',input=json.dumps(maintenance),text=True)
         compose('exec','-T','n8n','n8n','import:workflow','--input=/tmp/maintenance.json')
         compose('exec','-T','n8n','n8n','publish:workflow','--id=VpsWeeklyUpdatesV1')
