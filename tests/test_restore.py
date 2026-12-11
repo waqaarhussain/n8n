@@ -100,7 +100,7 @@ def test_rehosting_unpublishes_only_weekly_maintenance_and_protects_both_address
     def compose(*args,**kwargs):commands.append(args);return subprocess.CompletedProcess([],0,stdout='1')
     monkeypatch.setattr(restore,'compose',compose)
     restore.rehost(backup)
-    assert any('unpublish:workflow' in args and '--id=VpsWeeklyUpdatesV1' in args for args in commands)
+    assert any(args[-3:]==('n8n','unpublish:workflow','--id=VpsWeeklyUpdatesV1') for args in commands)
     assert set(json.loads((tmp_path/'config/vps.json').read_text())['protected_hosts'])=={'192.0.2.10','192.0.2.20'}
 
 

@@ -139,7 +139,7 @@ def rehost(folder):
                    '-c',"SELECT count(*) FROM workflow_entity WHERE id='VpsWeeklyUpdatesV1';",
                    stdout=subprocess.PIPE,text=True,stdin=subprocess.DEVNULL)
     if result.stdout.strip()!='0':
-        compose('run','-T','--rm','--no-deps','n8n','n8n','unpublish:workflow','--id=VpsWeeklyUpdatesV1',stdin=subprocess.DEVNULL)
+        compose('run','-T','--rm','--no-deps','n8n','unpublish:workflow','--id=VpsWeeklyUpdatesV1',stdin=subprocess.DEVNULL)
         print('Restored host: weekly VPS maintenance paused. Verify the saved n8n-host SSH target/inventory and republish it.')
     inventory=Path('config/vps.json')
     if inventory.exists():

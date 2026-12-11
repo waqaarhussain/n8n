@@ -145,19 +145,19 @@ with tempfile.TemporaryDirectory() as temporary:
         compose('--profile','https','run','-T','--rm','--no-deps','--entrypoint','sh','-v',str(backup)+':/backup',
                 'caddy','-c','printf certificate-test > /data/restore-cert-marker; printf config-test > /config/restore-config-marker; tar czf /backup/caddy-data.tgz -C / data config')
         restore.manifest(backup);restore.validate(backup)
-        compose('down','-v','--remove-orphans')
+        compose('--profile','https','down','-v','--remove-orphans')
         os.chdir(new)
         restore.stage(backup)
         restore.restore_database(backup)
         # A migration pauses the old host's maintenance target before startup.
         restore.rehost(backup)
-        compose('exec','-T','n8n','n8n','export:workflow','--id=VpsWeeklyUpdatesV1','--output=/tmp/maintenance-check.json')
-        exported_workflow=json.loads(compose('exec','-T','n8n','cat','/tmp/maintenance-check.json',stdout=subprocess.PIPE,text=True).stdout)
-        assert exported_workflow[0]['active'] is False
         markers=compose('--profile','https','run','-T','--rm','--no-deps','--entrypoint','sh',
             'caddy','-c','cat /data/restore-cert-marker /config/restore-config-marker',stdout=subprocess.PIPE,text=True).stdout
         assert markers=='certificate-testconfig-test'
         compose('up','-d','n8n');ready()
+        compose('exec','-T','n8n','n8n','export:workflow','--id=VpsWeeklyUpdatesV1','--output=/tmp/maintenance-check.json')
+        exported_workflow=json.loads(compose('exec','-T','n8n','cat','/tmp/maintenance-check.json',stdout=subprocess.PIPE,text=True).stdout)
+        assert exported_workflow[0]['active'] is False
         assert sql('SELECT password FROM "user" WHERE email=\'owner@example.com\';')==password
         assert sql('SELECT name FROM workflow_entity WHERE id=\'RestoreSmokeWorkflow\';')=='Restore smoke'
         compose('exec','-T','n8n','n8n','export:credentials','--all','--decrypted','--output=/tmp/restore-check.json')
@@ -172,5 +172,5 @@ with tempfile.TemporaryDirectory() as temporary:
         stats.install();telegram.verify_schema()
         print('Real n8n full restore passed: owner password, encrypted credential, workflow, actual helper schema, bot settings, SSH keys/host pins, HTTPS proxy state, maintenance pause and SQLite state.')
     finally:
-        compose('down','-v','--remove-orphans')
+        compose('--profile','https','down','-v','--remove-orphans')
         os.chdir(ROOT)
