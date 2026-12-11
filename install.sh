@@ -2,6 +2,12 @@
 set -euo pipefail
 if [[ $EUID -ne 0 ]]; then exec sudo bash "$0" "$@"; fi
 cd -- "$(dirname -- "$(readlink -f -- "$0")")"
+restore_dir=''
+if [[ ${1:-} == --restore && $# == 2 ]]; then
+  restore_dir=$(readlink -f -- "$2")
+elif [[ $# != 0 ]]; then
+  echo 'Usage: install.sh [--restore /absolute/backup-directory]' >&2; exit 2
+fi
 source /etc/os-release
 if [[ ${ID:-} != ubuntu || ${VERSION_ID:-} != 24.04 ]]; then
   echo 'This installer targets Ubuntu 24.04.' >&2; exit 1
@@ -17,6 +23,9 @@ if ! docker compose version >/dev/null 2>&1; then
   exit 1
 fi
 systemctl enable --now docker
+if [[ -n $restore_dir ]]; then
+  python3 scripts/restore.py stage "$restore_dir"
+fi
 install -d -m 750 -o root -g 1000 config
 install -d -m 700 -o 1000 -g 1000 data
 install -d -m 700 backups
@@ -26,12 +35,19 @@ fi
 chmod 600 .env
 # Never source credentials as shell code.
 if ! grep -q '^N8N_IMAGE=.*@sha256:' .env; then
-  docker pull docker.n8n.io/n8nio/n8n:stable
-  image_ref=$(docker image inspect docker.n8n.io/n8nio/n8n:stable --format '{{index .RepoDigests 0}}')
+  n8n_release=$(python3 scripts/environment.py --default-image)
+  docker pull "$n8n_release" </dev/null
+  image_ref=$(docker image inspect "$n8n_release" --format '{{index .RepoDigests 0}}')
   python3 scripts/environment.py --image "$image_ref"
 fi
 docker compose config --quiet
-docker compose build school-bridge
+docker compose build school-bridge </dev/null
+if [[ -n $restore_dir ]]; then
+  python3 scripts/restore.py database "$restore_dir"
+  # Restore credentials first, then change only the public web endpoint.
+  python3 scripts/environment.py --web
+  python3 scripts/restore.py rehost "$restore_dir"
+fi
 # The wizard saves shared credentials; school-import selects the calendar later.
 if [[ ! -f config/settings.json ]]; then
   docker compose -f compose.yml -f compose.setup.yml run --rm --no-deps --user 0:0 school-bridge python setup.py
@@ -52,7 +68,11 @@ if grep -qx 'COMPOSE_PROFILES=https' .env; then
 fi
 docker compose up -d --wait --wait-timeout 180
 python3 scripts/install-telegram.py
-if [[ ! -f config/telegram.json ]]; then
+if [[ -z $restore_dir && ! -f config/telegram.json ]]; then
   python3 scripts/telegram.py setup
 fi
-python3 scripts/finish.py
+if [[ -n $restore_dir ]]; then
+  python3 scripts/finish.py --restored
+else
+  python3 scripts/finish.py
+fi

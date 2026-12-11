@@ -13,18 +13,28 @@ cmd=${1:-update}
 [[ $(basename "$0") == vps-manage ]] && cmd=vps-manage
 [[ $(basename "$0") == school-reset ]] && cmd=school-reset
 backup() {
-  local target="$PWD/backups/$(date -u +%Y%m%dT%H%M%SZ)"
+  [[ -z $(git status --porcelain --untracked-files=no) ]] || { echo 'Commit tracked source edits before creating a migration backup.' >&2; exit 1; }
+  umask 077
+  local target="$PWD/backups/$(date -u +%Y%m%dT%H%M%S%NZ)"
   install -d -m 700 "$target"
   for unit in n8n-telegram.service n8n-work-bot.service; do
     if systemctl is-active --quiet "$unit"; then systemctl stop "$unit"; fi
   done
-  docker compose stop n8n school-bridge
   trap 'docker compose up -d >/dev/null; for unit in n8n-telegram.service n8n-work-bot.service; do if systemctl is-enabled --quiet "$unit" 2>/dev/null; then systemctl start "$unit"; fi; done' EXIT
-  docker compose exec -T postgres pg_dump -U n8n -d n8n -Fc > "$target/n8n.dump"
+  docker compose stop n8n school-bridge </dev/null
+  if grep -qx 'COMPOSE_PROFILES=https' .env; then docker compose --profile https stop caddy </dev/null; fi
+  docker compose exec -T postgres pg_dump -U n8n -d n8n -Fc </dev/null > "$target/n8n.dump"
   cp .env "$target/env"
   cp -a config data "$target/"
-  docker compose run --rm --no-deps --user 0 --entrypoint sh -v "$target:/backup" n8n -c 'tar czf /backup/n8n-data.tgz -C /home/node/.n8n .'
+  docker compose run -T --rm --no-deps --user 0 --entrypoint sh -v "$target:/backup" n8n -c 'tar czf /backup/n8n-data.tgz -C /home/node/.n8n .' </dev/null
+  if grep -qx 'COMPOSE_PROFILES=https' .env; then
+    docker compose --profile https run -T --rm --no-deps --user 0 --entrypoint sh -v "$target:/backup" caddy -c 'tar czf /backup/caddy-data.tgz -C / data config' </dev/null
+  fi
   git rev-parse HEAD > "$target/commit"
+  printf '1\n' > "$target/backup-format"
+  docker compose config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["n8n"]["image"])' > "$target/engine-image"
+  python3 scripts/restore.py manifest "$target"
+  python3 scripts/restore.py validate "$target"
   chmod -R go-rwx "$target"
   docker compose up -d --wait --wait-timeout 180
   for unit in n8n-telegram.service n8n-work-bot.service; do
@@ -117,10 +127,12 @@ case "$cmd" in
   logs) docker compose logs --tail=80 n8n school-bridge ;;
   upgrade-engine)
     backup
-    docker pull docker.n8n.io/n8nio/n8n:stable
-    image_ref=$(docker image inspect docker.n8n.io/n8nio/n8n:stable --format '{{index .RepoDigests 0}}')
+    n8n_release=$(python3 scripts/environment.py --default-image)
+    docker pull "$n8n_release" </dev/null
+    image_ref=$(docker image inspect "$n8n_release" --format '{{index .RepoDigests 0}}')
     python3 scripts/environment.py --image "$image_ref"
-    docker compose up -d --wait --wait-timeout 180
+    docker compose up -d --wait --wait-timeout 180 </dev/null
+    docker compose exec -T n8n n8n --version </dev/null
     ;;
   *) echo 'Usage: n8n-live {helper|telegram|telegram-status|work-bot|work-bot-status|update|backup|setup|check-icloud|check-mail|remove-whatsapp|setup-textmebot|check-textmebot|enable-textmebot|school-import|vps-import|vps-manage|school-groups|school-reset|web|review-last|stats|stats-reset|status|logs|upgrade-engine}'; exit 2 ;;
 esac

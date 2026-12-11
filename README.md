@@ -15,6 +15,14 @@ A self-hosted n8n deployment with PostgreSQL, an `update-live` command and a pri
 
 This is deployment code and a prepared workflow, not an already-connected Apple/Microsoft account. You supply credentials on your server. No credentials belong in GitHub or chat.
 
+## Supported n8n engine
+
+Fresh installations and explicit engine upgrades select **n8n 3.5.6**, recorded in
+`engine/n8n-version`, then pin the downloaded image digest in `.env`. CI exercises
+that exact release and the patched 2.50.9 recovery path. A moving `stable` tag can
+no longer unexpectedly introduce an untested major version during a fresh install.
+Normal `update-live` updates project code while preserving the current engine pin.
+
 ## Install
 
 Run on **Ubuntu 24.04** over SSH:
@@ -102,12 +110,12 @@ sudo n8n-live web                 # change web UI IP/hostname without replacing 
 sudo n8n-live status
 sudo n8n-live logs
 sudo n8n-live backup
-sudo n8n-live upgrade-engine      # explicitly pull/pin the current n8n stable image
+sudo n8n-live upgrade-engine      # back up and install the repo-tested engine release
 ```
 
 An existing unrelated `/usr/local/bin/update-live` is preserved; it is not overwritten. Updates use a fast-forward Git pull and rebuild the bridge. They do not reimport workflow templates over your edits. Re-running `import` updates the template workflow, so do not do this casually after editing it.
 
-The n8n engine is pinned to the image digest resolved during installation. Normal `update-live` does not jump engine versions. `upgrade-engine` makes a backup and explicitly selects the then-current stable digest. PostgreSQL stays on major version 16.
+The n8n engine is pinned to the image digest resolved during installation. Normal `update-live` does not jump engine versions. `upgrade-engine` makes a backup and explicitly selects the release in `engine/n8n-version`, then pins its digest. PostgreSQL stays on major version 16.
 
 Local files:
 
@@ -128,7 +136,7 @@ Local files:
 
 ## Restore
 
-Stop `n8n` and `school-bridge` before restoring. Use the **matching** `.env`/encryption key, `config`, `data`, n8n volume archive and PostgreSQL dump from one backup. Do not merge a new encryption key with old credentials. See `docs/restore.md` for commands. Restore can overwrite current data; take a fresh backup first.
+Stop `n8n` and `school-bridge` before restoring. Use the **matching** `.env`/encryption key, complete `config` and `data` directories, n8n volume archive and PostgreSQL dump from one backup. Do not merge a new encryption key with old credentials. See `docs/restore.md` for commands. Restore can overwrite current data; take a fresh backup first.
 
 ## Checks
 
@@ -198,7 +206,7 @@ sudo n8n-live stats        # numbered workflow picker; toggles that workflow's s
 
 The reset backs up Insights tables and briefly stops/restarts n8n so buffered counts are flushed before clearing. It deletes only the selected overview-counter data, not execution logs, workflows, credentials, calendar events or bridge duplicate tracking. Refresh the Overview page afterwards.
 
-The pause helper keeps workflows running and execution history available. It installs a local PostgreSQL trigger on `insights_raw` that zeroes metric values for the selected workflow while paused. Time windows also exclude buffered records flushed after resuming. Counts from before pausing remain. A run is classified by its completion/Insights timestamp. This is a local extension to n8n, not a native n8n feature; schema guards reject incompatible versions. It has been checked against n8n 2.47.5 source and tested with raw-to-counter data in PostgreSQL. Recheck it before upgrading n8n across database schema changes.
+The pause helper keeps workflows running and execution history available. It installs a local PostgreSQL trigger on `insights_raw` that zeroes metric values for the selected workflow while paused. Time windows also exclude buffered records flushed after resuming. Counts from before pausing remain. A run is classified by its completion/Insights timestamp. This is a local extension to n8n, not a native n8n feature; schema guards reject incompatible versions. CI checks its schema guards against the real n8n 3.5.6 and 2.50.9 databases and tests raw-to-counter behaviour in PostgreSQL. Recheck it before upgrading n8n across database schema changes.
 
 ## Helper menu
 
@@ -232,7 +240,7 @@ For an existing published workflow, avoid importing over your edits: open Watch 
 
 ## Moving to a fresh VPS
 
-The bootstrap command installs a fresh instance. It does not transfer old n8n users, workflow edits, duplicate history, stats or encrypted credentials. Restore a private backup if those must carry over. For a fresh install, configure credentials, create the n8n owner account, run `sudo school-import`, choose the calendar, then publish. Disable the old VPS workflow before publishing the new one so both listeners do not process the same emails. Keep the old VPS available until the new one passes a real email test.
+The bootstrap command without options installs a fresh instance. Use its `--restore /absolute/backup-directory` option to transfer saved users, workflow edits, duplicate history, stats and encrypted credentials. See [the full restore guide](docs/restore.md). A backup with `backup-format` also restores the recorded Git revision before installing. Restore a private backup if those must carry over. For a fresh install, configure credentials, create the n8n owner account, run `sudo school-import`, choose the calendar, then publish. Disable the old VPS workflow before publishing the new one so both listeners do not process the same emails. Keep the old VPS available until the new one passes a real email test.
 
 ## Telegram failure alerts for selected workflows
 
@@ -277,7 +285,7 @@ The native push listener stays active. A lightweight **NOOP plus UID-only search
 
 This targets the wait before workflow execution. It does not promise a ten-second end-to-end calendar update: server command delays, connectivity, attachment downloading, OpenAI and CalDAV processing still take time. Existing one-minute forced reconnect settings can remain as a separate recovery backstop.
 
-The enhancement is verified against n8n 2.47.5's actual IMAP library in CI. If an engine upgrade changes the required internals, it logs a short warning and preserves native behaviour instead of taking n8n offline. Check `sudo n8n-live logs` for `Fast mail enabled` after updating. The preload never logs credentials, subjects, recipients or email bodies.
+The enhancement is verified against the actual n8n 3.5.6 and 2.50.9 IMAP libraries in CI. If an engine upgrade changes the required internals, it logs a short warning and preserves native behaviour instead of taking n8n offline. Check `sudo n8n-live logs` for `Fast mail enabled` after updating. The preload never logs credentials, subjects, recipients or email bodies.
 
 For an explicit opt-out, add `N8N_FAST_MAIL_SECONDS=0` to `.env`, then run `sudo docker compose up -d n8n` from the project directory. The default is 10; supported non-zero intervals are 5–60 seconds. Removing the bind mount/NODE_OPTIONS preload also restores the native listener without changing workflows.
 
