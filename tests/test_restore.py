@@ -116,7 +116,8 @@ def test_same_hostname_restore_still_pauses_old_host_maintenance(tmp_path,monkey
     assert any('unpublish:workflow' in args for args in calls)
 
 
-def test_backup_does_not_consume_following_pasted_commands(tmp_path):
+@pytest.mark.parametrize("mode",["","--leave-stopped"])
+def test_backup_does_not_consume_following_pasted_commands(tmp_path,mode):
     import os
     import sys
     root=Path(__file__).resolve().parents[1]
@@ -132,6 +133,7 @@ def test_backup_does_not_consume_following_pasted_commands(tmp_path):
     docker='''#!/usr/bin/env python3
 import io,json,pathlib,sys,tarfile
 args=sys.argv[1:]
+with pathlib.Path('docker-calls').open('a') as log:log.write(json.dumps(args)+'\\n')
 if 'exec' in args and 'pg_dump' in args:
     sys.stdin.read();sys.stdout.write('fixture dump')
 elif 'run' in args:
@@ -146,9 +148,11 @@ elif 'config' in args:
                       'git':'#!/bin/sh\nif [ "$1" = rev-parse ]; then printf "%040d\\n" 1; fi\n'}.items():
         path=tmp_path/'bin'/name;path.write_text(text);path.chmod(0o755)
     env={**os.environ,'PATH':str(tmp_path/'bin')+':'+str(Path(sys.executable).parent)+':'+os.environ['PATH']}
-    result=subprocess.run(['bash'],input='set -euo pipefail\n'+function+'\nbackup\nprintf "AFTER_BACKUP\\n"\n',
+    result=subprocess.run(['bash'],input='set -euo pipefail\n'+function+'\nbackup '+mode+'\nprintf "AFTER_BACKUP\\n"\n',
                           cwd=tmp_path,env=env,text=True,capture_output=True,check=True)
     assert 'Backup checks passed.' in result.stdout
     assert 'AFTER_BACKUP' in result.stdout
     saved=next((tmp_path/'backups').iterdir())
     assert (saved/'config/settings.json').exists()
+    commands=[json.loads(line) for line in (tmp_path/'docker-calls').read_text().splitlines()]
+    assert any('up' in command for command in commands)==(mode=='')

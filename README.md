@@ -110,6 +110,7 @@ sudo n8n-live web                 # change web UI IP/hostname without replacing 
 sudo n8n-live status
 sudo n8n-live logs
 sudo n8n-live backup
+sudo n8n-live backup --leave-stopped  # final migration snapshot; old apps stay stopped
 sudo n8n-live upgrade-engine      # back up and install the repo-tested engine release
 ```
 

@@ -34,11 +34,12 @@ On the existing n8n VPS, first install this backup/restore update:
 
 ```bash
 sudo n8n-live update
-sudo n8n-live backup
+sudo n8n-live backup --leave-stopped
 ```
 
 The backup briefly stops n8n, the bridge, HTTPS proxy and running Telegram workers,
-then starts the configured services again. It preserves the currently installed
+and leaves application services stopped for the final migration snapshot. Use
+`sudo n8n-live backup` without that flag for a normal backup that restarts services. It preserves the currently installed
 engine digest. It refuses uncommitted tracked source edits so the saved Git
 revision can reproduce the application code. No saved credentials are printed.
 
@@ -53,19 +54,10 @@ sudo scp -pr root@OLD_SERVER_IP:/opt/waqaar-n8n/backups/YOUR_BACKUP_DIRECTORY /r
 ```
 
 Use your existing SSH authentication. Keep a second off-server copy if the old VPS
-will be wiped. Once the final backup is copied, stop the old installation and
-bots before starting the new copy, so only one IMAP listener/Telegram poller runs:
-
-```bash
-sudo systemctl stop n8n-telegram.service
-# Only if the separate work bot is still configured:
-# sudo systemctl stop n8n-work-bot.service
-cd "$(cat /etc/waqaar-n8n.path)"
-sudo docker compose stop n8n school-bridge caddy
-```
-
-If a reboot of the old VPS is possible during migration, keep its containers and
-bot services stopped/disabled or shut down the old VPS until the cutover is done.
+will be wiped. The final snapshot leaves the old applications and Telegram workers
+stopped, so new processing can't alter state while you transfer the directory.
+Keep the old VPS stopped or shut it down during cutover; a reboot can restart its
+still-enabled services. Only the new copy should listen to IMAP or poll Telegram.
 
 ## Restore to a fresh Ubuntu 24.04 VPS
 

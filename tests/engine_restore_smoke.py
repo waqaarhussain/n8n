@@ -105,7 +105,7 @@ with tempfile.TemporaryDirectory() as temporary:
           body:JSON.stringify({email:'owner@example.com',firstName:'Restore',lastName:'Test',password:'RestoreTestOnly928!'})
         }).then(async r=>{if(!r.ok)throw new Error('Owner setup HTTP '+r.status)}).catch(e=>{console.error(e.message);process.exit(1)})"""
         compose('exec','-T','n8n','node','-e',owner_script)
-        workflow={'id':'RestoreSmokeWorkflow','name':'Restore smoke','nodes':[{'id':'manual','name':'Manual','type':'n8n-nodes-base.manualTrigger','typeVersion':1,'position':[0,0]}],'connections':{},'settings':{},'active':False}
+        workflow={'id':'RestoreSmokeWorkflow','name':'Restore smoke','nodes':[{'id':'manual','name':'Manual','type':'n8n-nodes-base.manualTrigger','typeVersion':1,'parameters':{},'position':[0,0]}],'connections':{},'settings':{},'active':False}
         credential=[{'id':'RestoreSmokeCredential','name':'Restore test SSH','type':'sshPassword','data':{'host':'192.0.2.1','port':22,'username':'root','password':'ssh-test-only'}}]
         for filename,payload,kind in (('workflow.json',workflow,'workflow'),('credential.json',credential,'credentials')):
             compose('exec','-T','n8n','sh','-c','cat > /tmp/'+filename,input=json.dumps(payload),text=True)
