@@ -102,3 +102,53 @@ def test_rehosting_unpublishes_only_weekly_maintenance_and_protects_both_address
     restore.rehost(backup)
     assert any('unpublish:workflow' in args and '--id=VpsWeeklyUpdatesV1' in args for args in commands)
     assert set(json.loads((tmp_path/'config/vps.json').read_text())['protected_hosts'])=={'192.0.2.10','192.0.2.20'}
+
+
+def test_same_hostname_restore_still_pauses_old_host_maintenance(tmp_path,monkeypatch):
+    backup=make_backup(tmp_path/'backup')
+    with (backup/'env').open('a') as stream:stream.write('N8N_PUBLIC_URL=https://n8n.example.com\n')
+    (tmp_path/'.env').write_text('N8N_PUBLIC_URL=https://n8n.example.com\n')
+    monkeypatch.chdir(tmp_path)
+    calls=[]
+    def compose(*args,**kwargs):calls.append(args);return subprocess.CompletedProcess([],0,stdout='1')
+    monkeypatch.setattr(restore,'compose',compose)
+    restore.rehost(backup)
+    assert any('unpublish:workflow' in args for args in calls)
+
+
+def test_backup_does_not_consume_following_pasted_commands(tmp_path):
+    import os
+    import sys
+    root=Path(__file__).resolve().parents[1]
+    source=(root/'scripts/n8n-live').read_text()
+    function=source[source.index('backup() {'):source.index('\ncase "$cmd" in')]
+    (tmp_path/'config').mkdir();(tmp_path/'data').mkdir();(tmp_path/'scripts').mkdir();(tmp_path/'bin').mkdir()
+    (tmp_path/'config/settings.json').write_text('{}')
+    (tmp_path/'data/state.sqlite3').write_bytes(b'fixture')
+    (tmp_path/'.env').write_text('N8N_IMAGE=docker.n8n.io/n8nio/n8n@sha256:'+('a'*64)+'\nN8N_ENCRYPTION_KEY=test\nPOSTGRES_PASSWORD=test\n')
+    (tmp_path/'scripts/restore.py').write_bytes((root/'scripts/restore.py').read_bytes())
+    # Deliberately drain stdin in Docker's exec/run paths, as Compose does when
+    # interactive stdin is left enabled. Trailing shell commands must survive.
+    docker='''#!/usr/bin/env python3
+import io,json,pathlib,sys,tarfile
+args=sys.argv[1:]
+if 'exec' in args and 'pg_dump' in args:
+    sys.stdin.read();sys.stdout.write('fixture dump')
+elif 'run' in args:
+    sys.stdin.read()
+    target=next(a.split(':/backup')[0] for a in args if a.endswith(':/backup'))
+    with tarfile.open(pathlib.Path(target)/'n8n-data.tgz','w:gz') as archive:
+        member=tarfile.TarInfo('config');member.size=2;archive.addfile(member,io.BytesIO(b'{}'))
+elif 'config' in args:
+    print(json.dumps({'services':{'n8n':{'image':'docker.n8n.io/n8nio/n8n@sha256:'+('a'*64)}}}))
+'''
+    for name,text in {'docker':docker,'systemctl':'#!/bin/sh\nexit 1\n',
+                      'git':'#!/bin/sh\nif [ "$1" = rev-parse ]; then printf "%040d\\n" 1; fi\n'}.items():
+        path=tmp_path/'bin'/name;path.write_text(text);path.chmod(0o755)
+    env={**os.environ,'PATH':str(tmp_path/'bin')+':'+str(Path(sys.executable).parent)+':'+os.environ['PATH']}
+    result=subprocess.run(['bash'],input='set -euo pipefail\n'+function+'\nbackup\nprintf "AFTER_BACKUP\\n"\n',
+                          cwd=tmp_path,env=env,text=True,capture_output=True,check=True)
+    assert 'Backup checks passed.' in result.stdout
+    assert 'AFTER_BACKUP' in result.stdout
+    saved=next((tmp_path/'backups').iterdir())
+    assert (saved/'config/settings.json').exists()

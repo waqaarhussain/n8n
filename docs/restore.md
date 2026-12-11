@@ -90,8 +90,9 @@ address even when the rest of the settings should stay identical. For a domain,
 update DNS to the new VPS; ensure 80/443 reach it. Caddy can request a certificate
 for a changed address using the restored proxy state.
 
-If the web address changes, restore unpublishes only **VPS weekly updates** before
-n8n starts, because its SSH credential still points at the old n8n VPS. Update the
+Restore unpublishes only **VPS weekly updates** before n8n starts until you verify
+the host SSH target. A replacement VPS can have a different IP/password even when
+you keep the same public hostname. Update the
 matching SSH credential's host/password in n8n and the matching n8n-host entry's
 `host` in `config/vps.json`; preserve its ID/credential ID and `is_n8n_host: true`.
 Then run `sudo vps-manage`, press Enter to prepare saved servers, and republish

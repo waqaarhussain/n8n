@@ -48,7 +48,7 @@ jobs:
       - name: Verify PDF, scanned PDF OCR and Word attachment extraction
         run: docker run --rm -v "$PWD/tests:/tests:ro" school-bridge-test python /tests/document_smoke.py
       - name: Verify real n8n migrations, helpers and backup restore
-        run: python tests/engine_restore_smoke.py
+        run: sudo --preserve-env=TEST_N8N_IMAGE,CI "$(command -v python)" tests/engine_restore_smoke.py
       - name: Verify stats pause, resume and reset in PostgreSQL
         run: |
           docker run -d --rm --name n8n-stats-test -e POSTGRES_PASSWORD=test postgres:16-alpine

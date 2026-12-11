@@ -133,7 +133,6 @@ def rehost(folder):
                     if line and not line.startswith('#') and '=' in line)
     old=values(folder/'env').get('N8N_PUBLIC_URL','')
     new=values(Path('.env')).get('N8N_PUBLIC_URL','')
-    if old==new: return
     # A copied weekly workflow still points at the old host's SSH credential.
     # Pause it before n8n starts; don't update the old server by accident.
     result=compose('exec','-T','postgres','psql','-X','-qAt','-v','ON_ERROR_STOP=1','-U','n8n','-d','n8n',
@@ -141,7 +140,7 @@ def rehost(folder):
                    stdout=subprocess.PIPE,text=True,stdin=subprocess.DEVNULL)
     if result.stdout.strip()!='0':
         compose('run','-T','--rm','--no-deps','n8n','n8n','unpublish:workflow','--id=VpsWeeklyUpdatesV1',stdin=subprocess.DEVNULL)
-        print('Web address changed: weekly VPS maintenance paused. Update the saved n8n-host SSH target/inventory and republish it.')
+        print('Restored host: weekly VPS maintenance paused. Verify the saved n8n-host SSH target/inventory and republish it.')
     inventory=Path('config/vps.json')
     if inventory.exists():
         saved=json.loads(inventory.read_text())

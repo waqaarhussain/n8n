@@ -77,7 +77,13 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+  caddy:
+    image: caddy:2-alpine
+    profiles: [https]
+    volumes: [caddy_data:/data, caddy_config:/config]
 volumes:
+  caddy_data:
+  caddy_config:
   postgres_data:
   n8n_data:
 '''
@@ -104,6 +110,10 @@ with tempfile.TemporaryDirectory() as temporary:
         for filename,payload,kind in (('workflow.json',workflow,'workflow'),('credential.json',credential,'credentials')):
             compose('exec','-T','n8n','sh','-c','cat > /tmp/'+filename,input=json.dumps(payload),text=True)
             compose('exec','-T','n8n','n8n','import:'+kind,'--input=/tmp/'+filename)
+        maintenance={**workflow,'id':'VpsWeeklyUpdatesV1','name':'Maintenance restore smoke'}
+        compose('exec','-T','n8n','sh','-c','cat > /tmp/maintenance.json',input=json.dumps(maintenance),text=True)
+        compose('exec','-T','n8n','n8n','import:workflow','--input=/tmp/maintenance.json')
+        compose('exec','-T','n8n','n8n','publish:workflow','--id=VpsWeeklyUpdatesV1')
         password=sql('SELECT password FROM "user" WHERE email=\'owner@example.com\';')
         assert password.startswith('$2'), 'Owner password must be a real stored hash'
         # Read the real schema and install the guarded stats extension, rather
@@ -112,7 +122,7 @@ with tempfile.TemporaryDirectory() as temporary:
         telegram.verify_schema()
         assert any(r['name']=='Restore smoke' for r in telegram.workflows())
         (backup/'env').write_text(env)
-        (backup/'commit').write_text(run('git','-C',str(ROOT),'rev-parse','HEAD',stdout=subprocess.PIPE,text=True).stdout)
+        (backup/'commit').write_text(run('git','-c','safe.directory='+str(ROOT),'-C',str(ROOT),'rev-parse','HEAD',stdout=subprocess.PIPE,text=True).stdout)
         (backup/'backup-format').write_text('1\n')
         (backup/'config/vps-keys').mkdir(parents=True)
         (backup/'config/settings.json').write_text('{"smoke_test":true}')
@@ -129,24 +139,35 @@ with tempfile.TemporaryDirectory() as temporary:
             compose('exec','-T','postgres','pg_dump','-U','n8n','-d','n8n','-Fc',stdout=stream)
         compose('run','-T','--rm','--no-deps','--user','0','--entrypoint','sh','-v',str(backup)+':/backup',
                 'n8n','-c','tar czf /backup/n8n-data.tgz -C /home/node/.n8n .')
+        compose('--profile','https','run','-T','--rm','--no-deps','--entrypoint','sh','-v',str(backup)+':/backup',
+                'caddy','-c','printf certificate-test > /data/restore-cert-marker; printf config-test > /config/restore-config-marker; tar czf /backup/caddy-data.tgz -C / data config')
         restore.manifest(backup);restore.validate(backup)
         compose('down','-v','--remove-orphans')
         os.chdir(new)
         restore.stage(backup)
         restore.restore_database(backup)
+        # A migration pauses the old host's maintenance target before startup.
+        restore.rehost(backup)
+        compose('exec','-T','n8n','n8n','export:workflow','--id=VpsWeeklyUpdatesV1','--output=/tmp/maintenance-check.json')
+        exported_workflow=json.loads(compose('exec','-T','n8n','cat','/tmp/maintenance-check.json',stdout=subprocess.PIPE,text=True).stdout)
+        assert exported_workflow[0]['active'] is False
+        markers=compose('--profile','https','run','-T','--rm','--no-deps','--entrypoint','sh',
+            'caddy','-c','cat /data/restore-cert-marker /config/restore-config-marker',stdout=subprocess.PIPE,text=True).stdout
+        assert markers=='certificate-testconfig-test'
         compose('up','-d','n8n');ready()
         assert sql('SELECT password FROM "user" WHERE email=\'owner@example.com\';')==password
         assert sql('SELECT name FROM workflow_entity WHERE id=\'RestoreSmokeWorkflow\';')=='Restore smoke'
         compose('exec','-T','n8n','n8n','export:credentials','--all','--decrypted','--output=/tmp/restore-check.json')
         exported=json.loads(compose('exec','-T','n8n','cat','/tmp/restore-check.json',stdout=subprocess.PIPE,text=True).stdout)
         assert exported[0]['data']==credential[0]['data'], 'Saved encryption key must decrypt the original credential'
-        for relative in ('config/telegram.json','config/vps.json','config/vps-keys/server','config/vps-keys/server.known_hosts'):
+        for relative in ('config/telegram.json','config/vps-keys/server','config/vps-keys/server.known_hosts'):
             assert Path(relative).read_bytes()==(backup/relative).read_bytes()
+        assert json.loads(Path('config/vps.json').read_text())['telegram_reboot_enabled'] is True
         for name in ('state.sqlite3','telegram.sqlite3'):
             with sqlite3.connect(Path('data')/name) as db:
                 assert db.execute('SELECT value FROM restore_marker').fetchone()[0]=='preserved'
         stats.install();telegram.verify_schema()
-        print('Real n8n full restore passed: owner password, encrypted credential, workflow, actual helper schema, bot settings, SSH keys/host pins and SQLite state.')
+        print('Real n8n full restore passed: owner password, encrypted credential, workflow, actual helper schema, bot settings, SSH keys/host pins, HTTPS proxy state, maintenance pause and SQLite state.')
     finally:
         compose('down','-v','--remove-orphans')
         os.chdir(ROOT)
