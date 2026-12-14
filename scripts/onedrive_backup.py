@@ -164,6 +164,20 @@ def write_connection(path, token, target, folder, password):
     private_write(path, stream.getvalue())
 
 
+def recovery_password(recovering=False):
+    if not recovering:
+        print('Choose a recovery password. If this folder already contains backups, reuse their original password.')
+    while True:
+        password = getpass.getpass('Recovery password (hidden): ' if recovering else 'Choose a recovery password (hidden): ')
+        if not password or '\n' in password or '\r' in password:
+            print('Enter a non-empty password on one line. Your Microsoft sign-in is still available.')
+            continue
+        if not recovering and getpass.getpass('Repeat recovery password (hidden): ') != password:
+            print('Passwords did not match. Try again; your Microsoft sign-in is still available.')
+            continue
+        return password
+
+
 def connect(path, recovering=False):
     print('On your Windows PC, open a SEPARATE PowerShell window and run:\n')
     version = re.search(r'[0-9]+\.[0-9]+\.[0-9]+', run('rclone', 'version').stdout).group()
@@ -177,14 +191,7 @@ def connect(path, recovering=False):
         raise BackupError('The copied connection token is incomplete; rerun the Windows helper')
     value = input('OneDrive folder link or path: ').strip()
     target, folder, label = folder_target(token, value)
-    password = getpass.getpass('Recovery password (hidden): ' if recovering else 'Choose a recovery password, at least 16 characters (hidden): ')
-    if not recovering:
-        if len(password) < 16 or '\n' in password or '\r' in password:
-            raise BackupError('Use a recovery password of at least 16 characters')
-        if getpass.getpass('Repeat recovery password (hidden): ') != password:
-            raise BackupError('Recovery passwords did not match')
-    elif not password or '\n' in password or '\r' in password:
-        raise BackupError('Enter the original recovery password')
+    password = recovery_password(recovering)
     write_connection(path, token, target, folder, password)
     return {'format': 1, 'enabled': True, 'folder_label': label, 'retention': 30}
 
@@ -412,6 +419,21 @@ def recover():
         print('Run vps to review the new host SSH details, then publish VPS weekly updates again.')
 
 
+def reset_connection():
+    # Serialize with backup/setup via cloud_lock before disabling future runs.
+    # Clear only this feature's active Microsoft token/encryption configuration.
+    # Never delete n8n credentials, historical snapshots or any OneDrive files.
+    run('systemctl', 'disable', '--now', 'n8n-onedrive-backup.timer')
+    RCLONE.unlink(missing_ok=True)
+    CONFIG.unlink(missing_ok=True)
+    try:
+        RCLONE.parent.rmdir()
+    except OSError:
+        pass
+    print('Local OneDrive connection cleared. Daily cloud backups are disabled until setup completes again.')
+    print('Existing local/cloud backups are kept. Run: sudo n8n-live cloud-backup setup')
+
+
 def status():
     settings = read_json(CONFIG)
     state = read_json(STATE)
@@ -425,12 +447,12 @@ def status():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=('setup', 'run', 'now', 'status', 'disable', 'enable', 'install', 'restore'))
+    parser.add_argument('action', choices=('setup', 'run', 'now', 'status', 'disable', 'enable', 'install', 'restore', 'reset'))
     parser.add_argument('--scheduled', action='store_true')
     parser.add_argument('--restore-pending', action='store_true')
     if len(sys.argv) == 1:
-        print('OneDrive backups: 1) Setup/connect  2) Back up now  3) Status  4) Disable  0) Exit')
-        action = {'1': 'setup', '2': 'now', '3': 'status', '4': 'disable'}.get(input('Choose action: ').strip())
+        print('OneDrive backups: 1) Setup/connect  2) Back up now  3) Status  4) Disable  5) Clear OneDrive connection  0) Exit')
+        action = {'1': 'setup', '2': 'now', '3': 'status', '4': 'disable', '5': 'reset'}.get(input('Choose action: ').strip())
         if not action:
             return
         sys.argv.append(action)
@@ -448,6 +470,7 @@ def main():
             if args.action == 'setup': setup()
             elif args.action in ('run', 'now'): backup(args.scheduled)
             elif args.action == 'restore': recover()
+            elif args.action == 'reset': reset_connection()
             else:
                 settings = read_json(CONFIG)
                 if args.action == 'enable' and not RCLONE.is_file():

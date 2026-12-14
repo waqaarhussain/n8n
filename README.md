@@ -223,7 +223,10 @@ you use a separate local PowerShell window. Use your terminal's Copy action
 (often Ctrl+Shift+C); Ctrl+C cancels the running setup. Cancellation exits cleanly
 and leaves existing backups and any saved connection intact. Paste your OneDrive folder
 link (or a relative path) and choose a recovery password. Save that password in
-a password manager outside the VPS. Do not share passwords or tokens with ChatGPT.
+a password manager outside the VPS. Any non-empty password is accepted; an empty
+entry or confirmation mismatch prompts again without losing the Microsoft sign-in.
+A folder containing existing backups still requires their original password.
+Do not share passwords or tokens with ChatGPT.
 
 Setup tests folder ownership, encryption and read/write access, enables a daily
 **00:00 Europe/London** server timer and immediately takes the first backup.
@@ -249,6 +252,7 @@ sudo n8n-live cloud-backup now
 sudo n8n-live cloud-backup status
 sudo n8n-live cloud-backup disable
 sudo n8n-live cloud-backup enable
+sudo n8n-live cloud-backup reset  # clear the local sign-in; retain existing backups
 ```
 
 On a **fresh Ubuntu 24.04 VPS**, use:

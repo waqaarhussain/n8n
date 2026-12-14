@@ -274,3 +274,54 @@ def test_cancel_exits_cleanly_without_traceback_or_changes(private, monkeypatch,
     assert 'secret' not in output
     assert cloud.RCLONE.read_text() == 'existing-secret-config'
     assert cloud.CONFIG.read_text() == '{"enabled":true}'
+
+
+def test_short_recovery_password_is_accepted(monkeypatch):
+    answers = iter(['a', 'a'])
+    monkeypatch.setattr(cloud.getpass, 'getpass', lambda _: next(answers))
+    assert cloud.recovery_password() == 'a'
+
+
+def test_empty_and_mismatched_passwords_retry_without_restarting_signin(monkeypatch, capsys):
+    answers = iter(['', 'one', 'two', 'ok', 'ok'])
+    monkeypatch.setattr(cloud.getpass, 'getpass', lambda _: next(answers))
+    assert cloud.recovery_password() == 'ok'
+    assert 'sign-in is still available' in capsys.readouterr().out
+
+
+def test_restore_accepts_original_short_password_and_retries_empty(monkeypatch):
+    answers = iter(['', 'old'])
+    monkeypatch.setattr(cloud.getpass, 'getpass', lambda _: next(answers))
+    assert cloud.recovery_password(recovering=True) == 'old'
+
+
+def test_reset_only_clears_active_onedrive_config_and_disables_timer(private, monkeypatch):
+    cloud.private_write(cloud.CONFIG, '{"enabled":true}')
+    cloud.private_write(cloud.RCLONE, 'private-microsoft-token')
+    cloud.private_write(cloud.STATE, '{"last_success":"old-backup"}')
+    unrelated = private/'config/settings.json'
+    cloud.private_write(unrelated, '{"private":"icloud-and-openai"}')
+    snapshot = private/'backups/manual-snapshot';snapshot.mkdir()
+    (snapshot/'n8n.dump').write_bytes(b'preserve-backup')
+    command = MagicMock();monkeypatch.setattr(cloud, 'run', command)
+    cloud.reset_connection()
+    command.assert_called_once_with('systemctl', 'disable', '--now', 'n8n-onedrive-backup.timer')
+    assert not cloud.CONFIG.exists() and not cloud.RCLONE.exists()
+    assert cloud.STATE.exists() and unrelated.exists()
+    assert (snapshot/'n8n.dump').read_bytes() == b'preserve-backup'
+    cloud.reset_connection()  # safe to repeat an already-fresh connection reset
+
+
+def test_connect_keeps_microsoft_token_while_retrying_password(private, monkeypatch):
+    token = {'access_token': 'fake-access', 'refresh_token': 'fake-refresh'}
+    answers = iter([json.dumps(token), '', 'x', 'wrong', 'x', 'x'])
+    monkeypatch.setattr(cloud.getpass, 'getpass', lambda _: next(answers))
+    monkeypatch.setattr('builtins.input', lambda _: 'Backups/n8n')
+    monkeypatch.setattr(cloud, 'run', lambda *a: MagicMock(stdout='rclone v1.60.1'))
+    folder = MagicMock(return_value=({'drive_id': 'example', 'drive_type': 'personal'}, 'Backups/n8n', 'n8n'))
+    monkeypatch.setattr(cloud, 'folder_target', folder)
+    write = MagicMock();monkeypatch.setattr(cloud, 'write_connection', write)
+    settings = cloud.connect(private/'candidate.conf')
+    folder.assert_called_once_with(token, 'Backups/n8n')
+    assert write.call_args.args[-1] == 'x'
+    assert settings['enabled']
