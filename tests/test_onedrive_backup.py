@@ -261,3 +261,16 @@ def test_reconfig_with_bad_key_does_not_replace_working_config(private, monkeypa
     with pytest.raises(ValueError): cloud.setup()
     assert cloud.RCLONE.read_text() == 'original-working-config'
     assert cloud.CONFIG.read_text() == '{"enabled":true}'
+
+
+@pytest.mark.parametrize('error', [KeyboardInterrupt, EOFError])
+def test_cancel_exits_cleanly_without_traceback_or_changes(private, monkeypatch, capsys, error):
+    cloud.private_write(cloud.CONFIG, '{"enabled":true}')
+    cloud.private_write(cloud.RCLONE, 'existing-secret-config')
+    monkeypatch.setattr(cloud, 'main', MagicMock(side_effect=error))
+    assert cloud.cli() == 130
+    output = capsys.readouterr().err
+    assert 'Cancelled.' in output and 'Traceback' not in output
+    assert 'secret' not in output
+    assert cloud.RCLONE.read_text() == 'existing-secret-config'
+    assert cloud.CONFIG.read_text() == '{"enabled":true}'
