@@ -305,7 +305,10 @@ def test_reset_only_clears_active_onedrive_config_and_disables_timer(private, mo
     (snapshot/'n8n.dump').write_bytes(b'preserve-backup')
     command = MagicMock();monkeypatch.setattr(cloud, 'run', command)
     cloud.reset_connection()
-    command.assert_called_once_with('systemctl', 'disable', '--now', 'n8n-onedrive-backup.timer')
+    assert [call.args for call in command.call_args_list] == [
+        ('systemctl', 'disable', '--now', 'n8n-onedrive-backup.timer'),
+        ('systemctl', 'stop', 'n8n-onedrive-backup.service'),
+    ]
     assert not cloud.CONFIG.exists() and not cloud.RCLONE.exists()
     assert cloud.STATE.exists() and unrelated.exists()
     assert (snapshot/'n8n.dump').read_bytes() == b'preserve-backup'

@@ -424,6 +424,7 @@ def reset_connection():
     # Clear only this feature's active Microsoft token/encryption configuration.
     # Never delete n8n credentials, historical snapshots or any OneDrive files.
     run('systemctl', 'disable', '--now', 'n8n-onedrive-backup.timer')
+    run('systemctl', 'stop', 'n8n-onedrive-backup.service')
     RCLONE.unlink(missing_ok=True)
     CONFIG.unlink(missing_ok=True)
     try:
