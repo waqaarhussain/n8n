@@ -17,8 +17,25 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r bridge/requirements.txt pytest
+      - run: sudo apt-get update -qq && sudo apt-get install -y rclone
       - run: python -m pytest -q
       - run: node --test tests/test_fast_mail.cjs
+      - name: Verify Windows sign-in helper parsing and token handling without login
+        shell: pwsh
+        run: |
+          $errors = $null
+          $tokens = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD/scripts/onedrive-connect.ps1", [ref]$tokens, [ref]$errors)
+          if ($errors.Count) { throw 'PowerShell syntax errors' }
+          . ./scripts/onedrive-connect.ps1 -TestOnly
+          $token = Get-ConnectionToken 'Paste ---> {"access_token":"fake-access","refresh_token":"fake-refresh"} <---'
+          if (($token | ConvertFrom-Json).refresh_token -ne 'fake-refresh') { throw 'Token parse failed' }
+          $hash = 'a' * 64
+          if ((Get-ReleaseHash "$hash  rclone-test.zip" 'rclone-test.zip') -ne $hash) { throw 'Checksum parse failed' }
+          $rejected = $false
+          try { Get-ConnectionToken 'no token' } catch { $rejected = $true }
+          if (-not $rejected) { throw 'Missing token accepted' }
+
       - name: Verify fast pickup against the actual n8n IMAP transport
         run: docker run --rm --entrypoint node -e N8N_FAST_MAIL_TEST=1 -v "$PWD/engine/fast-mail.cjs:/opt/n8n-fast-mail.cjs:ro" -v "$PWD/tests:/tests:ro" "$TEST_N8N_IMAGE" /tests/fast_mail_smoke.cjs
       - name: Verify maintenance nodes and execution serialization against actual n8n

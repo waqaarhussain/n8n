@@ -13,6 +13,7 @@ OPTIONS = [
     ('setup', 'Change shared Apple credentials or OpenAI key'),
     ('update', 'Back up and update this n8n project'),
     ('backup', 'Create a private backup'),
+    ('cloud-backup', 'Connect/encrypt daily full backups to OneDrive (use cloud-backup setup)'),
     ('school-groups', 'Choose the children’s school year groups'),
     ('school-reset', 'Back up and clear school test/duplicate history (keeps iCloud events)'),
     ('school-import', 'Choose calendar and import email workflow (replaces its node settings)'),
