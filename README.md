@@ -214,7 +214,10 @@ The pause helper keeps workflows running and execution history available. It ins
 Run `sudo n8n-live update </dev/null`, then `sudo n8n-live cloud-backup setup`.
 The guided connection uses your **personal** Microsoft account and its MFA. Run
 its displayed PowerShell command on your Windows PC; the verified portable
-rclone helper opens Microsoft sign-in and copies a connection token. Paste it
+rclone helper opens Microsoft personal-account sign-in and copies a connection token.
+The optional Windows helper argument `-AccountEmail 'person@example.net'` prefills
+your personal address; this is a login hint, not an identity lock. The VPS checks
+that the account is personal and owns the selected folder. Paste it
 only into the VPS's hidden prompt, never into chat. Keep the VPS window open while
 you use a separate local PowerShell window. Use your terminal's Copy action
 (often Ctrl+Shift+C); Ctrl+C cancels the running setup. Cancellation exits cleanly
