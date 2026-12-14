@@ -215,7 +215,10 @@ Run `sudo n8n-live update </dev/null`, then `sudo n8n-live cloud-backup setup`.
 The guided connection uses your **personal** Microsoft account and its MFA. Run
 its displayed PowerShell command on your Windows PC; the verified portable
 rclone helper opens Microsoft sign-in and copies a connection token. Paste it
-only into the VPS's hidden prompt, never into chat. Paste your OneDrive folder
+only into the VPS's hidden prompt, never into chat. Keep the VPS window open while
+you use a separate local PowerShell window. Use your terminal's Copy action
+(often Ctrl+Shift+C); Ctrl+C cancels the running setup. Cancellation exits cleanly
+and leaves existing backups and any saved connection intact. Paste your OneDrive folder
 link (or a relative path) and choose a recovery password. Save that password in
 a password manager outside the VPS. Do not share passwords or tokens with ChatGPT.
 

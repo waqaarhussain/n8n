@@ -165,9 +165,10 @@ def write_connection(path, token, target, folder, password):
 
 
 def connect(path, recovering=False):
-    print('On your Windows PC, open PowerShell and run:\n')
+    print('On your Windows PC, open a SEPARATE PowerShell window and run:\n')
     version = re.search(r'[0-9]+\.[0-9]+\.[0-9]+', run('rclone', 'version').stdout).group()
     print("& ([scriptblock]::Create((irm '" + CONNECT + "'))) -RcloneVersion '" + version + "'\n")
+    print('Copy using the terminal copy action (often Ctrl+Shift+C), not Ctrl+C, which cancels this command.')
     print('Sign into your personal Microsoft account and approve MFA. The helper copies a connection token.')
     print('Paste that token ONLY into the hidden prompt below, never into chat.')
     raw = getpass.getpass('OneDrive connection token (hidden): ')
@@ -460,5 +461,14 @@ def main():
         raise SystemExit(message) from None
 
 
+def cli():
+    try:
+        main()
+    except (KeyboardInterrupt, EOFError):
+        print('\nCancelled. Existing backups and any saved connection were kept. Rerun setup when ready.', file=sys.stderr)
+        return 130
+    return 0
+
+
 if __name__ == '__main__':
-    main()
+    raise SystemExit(cli())
