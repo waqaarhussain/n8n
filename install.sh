@@ -68,6 +68,11 @@ if grep -qx 'COMPOSE_PROFILES=https' .env; then
 fi
 docker compose up -d --wait --wait-timeout 180
 python3 scripts/install-telegram.py
+if [[ -n $restore_dir ]]; then
+  python3 scripts/onedrive_backup.py install --restore-pending
+else
+  python3 scripts/onedrive_backup.py install
+fi
 if [[ -z $restore_dir && ! -f config/telegram.json ]]; then
   python3 scripts/telegram.py setup
 fi

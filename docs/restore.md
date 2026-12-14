@@ -28,6 +28,26 @@ external iCloud calendar contents and the remote servers themselves aren't local
 backup data. Custom OS packages, other apps on the VPS and host firewall/DNS setup
 are not part of this stack backup.
 
+## Simplest option: personal OneDrive
+
+Use `sudo n8n-live cloud-backup setup` once on the existing VPS. It guides Microsoft
+sign-in/MFA, accepts a OneDrive folder link/path, encrypts with your recovery
+password and verifies a first full upload. It then backs up daily at midnight UK
+time, waiting for running workflows. Keep the recovery password outside the VPS.
+See the README's automatic OneDrive backup section for commands and retention.
+
+For a reset or a new Ubuntu 24.04 VPS:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/waqaarhussain/n8n/main/bootstrap.sh -o /tmp/n8n-restore.sh && sudo bash /tmp/n8n-restore.sh --restore-onedrive
+```
+
+Sign in, provide the same folder and recovery password. The latest completed
+snapshot is found automatically and checked before install. Stop the old copy
+before confirming restore, and review/publish weekly VPS maintenance afterwards.
+Your OneDrive login may occasionally need reconnecting when Microsoft revokes
+access. Manual backup/restore remains available below.
+
 ## Make and copy the backup
 
 On the existing n8n VPS, first install this backup/restore update:
@@ -87,7 +107,7 @@ the host SSH target. A replacement VPS can have a different IP/password even whe
 you keep the same public hostname. Update the
 matching SSH credential's host/password in n8n and the matching n8n-host entry's
 `host` in `config/vps.json`; preserve its ID/credential ID and `is_n8n_host: true`.
-Then run `sudo vps-manage`, press Enter to prepare saved servers, and republish
+Then run `vps`, choose Change for updated details or Rebuild to prepare saved servers, and republish
 weekly maintenance. Other saved VPSs keep their existing SSH keys and host pins.
 Both old/new IPs remain protected from Telegram reboot selection.
 

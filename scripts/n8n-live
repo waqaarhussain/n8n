@@ -34,6 +34,7 @@ backup() {
     docker compose --profile https run -T --rm --no-deps --user 0 --entrypoint sh -v "$target:/backup" caddy -c 'tar czf /backup/caddy-data.tgz -C / data config' </dev/null
   fi
   git rev-parse HEAD > "$target/commit"
+  git bundle create "$target/source.bundle" HEAD </dev/null
   printf '1\n' > "$target/backup-format"
   docker compose config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["n8n"]["image"])' > "$target/engine-image"
   python3 scripts/restore.py manifest "$target"
@@ -62,9 +63,16 @@ case "$cmd" in
     install -m 755 scripts/n8n-live /usr/local/bin/n8n-live
     python3 scripts/install-helper.py
     python3 scripts/install-telegram.py
+    python3 scripts/onedrive_backup.py install
     echo 'Updated. Your configured credentials, database and edited workflows are preserved.'
     ;;
   backup) backup "${2:-}" ;;
+  cloud-backup)
+    # Cloud orchestration invokes backup, which acquires the maintenance lock.
+    # Release it here; the Python helper takes a separate cloud-operation lock.
+    exec 9>&-
+    exec python3 scripts/onedrive_backup.py "${@:2}"
+    ;;
   setup)
     docker compose -f compose.yml -f compose.setup.yml run --rm --no-deps --user 0:0 school-bridge python setup.py
     chown root:1000 config/settings.json
@@ -141,5 +149,5 @@ case "$cmd" in
     docker compose up -d --wait --wait-timeout 180 </dev/null
     docker compose exec -T n8n n8n --version </dev/null
     ;;
-  *) echo 'Usage: n8n-live {helper|telegram|telegram-status|work-bot|work-bot-status|update|backup|setup|check-icloud|check-mail|remove-whatsapp|setup-textmebot|check-textmebot|enable-textmebot|school-import|vps-import|vps|vps-manage|school-groups|school-reset|web|review-last|stats|stats-reset|status|logs|upgrade-engine}'; exit 2 ;;
+  *) echo 'Usage: n8n-live {helper|telegram|telegram-status|work-bot|work-bot-status|update|backup|cloud-backup|setup|check-icloud|check-mail|remove-whatsapp|setup-textmebot|check-textmebot|enable-textmebot|school-import|vps-import|vps|vps-manage|school-groups|school-reset|web|review-last|stats|stats-reset|status|logs|upgrade-engine}'; exit 2 ;;
 esac

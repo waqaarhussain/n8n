@@ -209,6 +209,58 @@ The reset backs up Insights tables and briefly stops/restarts n8n so buffered co
 
 The pause helper keeps workflows running and execution history available. It installs a local PostgreSQL trigger on `insights_raw` that zeroes metric values for the selected workflow while paused. Time windows also exclude buffered records flushed after resuming. Counts from before pausing remain. A run is classified by its completion/Insights timestamp. This is a local extension to n8n, not a native n8n feature; schema guards reject incompatible versions. CI checks its schema guards against the real n8n 3.5.6 and 2.50.9 databases and tests raw-to-counter behaviour in PostgreSQL. Recheck it before upgrading n8n across database schema changes.
 
+## Automatic encrypted OneDrive backups
+
+Run `sudo n8n-live update </dev/null`, then `sudo n8n-live cloud-backup setup`.
+The guided connection uses your **personal** Microsoft account and its MFA. Run
+its displayed PowerShell command on your Windows PC; the verified portable
+rclone helper opens Microsoft sign-in and copies a connection token. Paste it
+only into the VPS's hidden prompt, never into chat. Paste your OneDrive folder
+link (or a relative path) and choose a recovery password. Save that password in
+a password manager outside the VPS. Do not share passwords or tokens with ChatGPT.
+
+Setup tests folder ownership, encryption and read/write access, enables a daily
+**00:00 Europe/London** server timer and immediately takes the first backup.
+The timer is outside n8n because a consistent backup briefly stops application
+services. Monday's midnight maintenance is allowed to start first; running n8n
+executions are allowed to finish, with a six-hour maximum wait and a later retry
+on failure. Backups can therefore finish after midnight. Microsoft may require
+sign-in again after token revocation or account/security changes.
+
+The backup includes the full matching database, n8n and HTTPS volumes, all private
+config/data, Telegram credentials/state, VPS SSH keys/host pins, the original
+n8n encryption key, and a Git bundle of the application code. It covers this n8n
+stack, not the Ubuntu OS, other applications, external calendar contents or the
+remote VPSs themselves. Uploads are encrypted using rclone crypt inside a managed
+`n8n-stack-v1` subfolder. A completion marker is written only after downloading
+and checking the uploaded archive. Failed/incomplete uploads never replace the
+previous completed backup. Keep 30 completed cloud snapshots and two automatic
+local snapshots; manual local backups and unrelated OneDrive files are retained.
+The private rclone config can decrypt the backups, so protect the VPS as well.
+
+```bash
+sudo n8n-live cloud-backup now
+sudo n8n-live cloud-backup status
+sudo n8n-live cloud-backup disable
+sudo n8n-live cloud-backup enable
+```
+
+On a **fresh Ubuntu 24.04 VPS**, use:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/waqaarhussain/n8n/main/bootstrap.sh -o /tmp/n8n-restore.sh && sudo bash /tmp/n8n-restore.sh --restore-onedrive
+```
+
+Sign into the same OneDrive, paste the same folder link/path and enter your saved
+recovery password. The helper automatically discovers the latest completed
+snapshot, verifies it, restores its bundled code and complete private state,
+then reconnects the daily schedule with the fresh Microsoft authorization. You
+don't need to remember a dated backup location or copy files manually. Stop or
+wipe the old instance first; the helper asks you to confirm this before install.
+The restored installer asks for the new web IP/hostname. Weekly VPS maintenance
+is paused until you run `vps`, review the changed host SSH target and publish it
+again. An existing n8n installation is never overwritten by this restore command.
+
 ## Helper menu
 
 Run `helper` for a numbered menu with a description of every n8n maintenance command. Selecting a command continues its existing flow, including the workflow picker for stats. The selected helper reacquires the maintenance lock normally; menu dispatch releases its own lock first. This menu covers this n8n project, not unrelated applications on your server.

@@ -15,6 +15,7 @@ sys.path.insert(0,str(ROOT/'scripts'))
 import restore
 import stats
 import telegram
+import onedrive_backup
 
 IMAGE=os.environ['TEST_N8N_IMAGE']
 assert os.environ.get('CI')=='true', 'Run only in a disposable CI runner.'
@@ -123,10 +124,13 @@ with tempfile.TemporaryDirectory() as temporary:
         # than testing only a schema fixture from an older n8n version.
         stats.sql=sql;stats.install()
         telegram.verify_schema()
+        onedrive_backup.idle_wait()
         assert any(r['name']=='Restore smoke' for r in telegram.workflows())
         (backup/'env').write_text(env)
         (backup/'commit').write_text(run('git','-c','safe.directory='+str(ROOT),'-C',str(ROOT),'rev-parse','HEAD',stdout=subprocess.PIPE,text=True).stdout)
         (backup/'backup-format').write_text('1\n')
+        run('git','-c','safe.directory='+str(ROOT),'-C',str(ROOT),'bundle','create',str(backup/'source.bundle'),'HEAD')
+        run('git','-c','safe.directory='+str(ROOT),'-C',str(ROOT),'bundle','verify',str(backup/'source.bundle'))
         (backup/'config/vps-keys').mkdir(parents=True)
         (backup/'config/settings.json').write_text('{"smoke_test":true}')
         (backup/'config/telegram.json').write_text('{"token":"ci-test-only","chat_id":"123"}')
