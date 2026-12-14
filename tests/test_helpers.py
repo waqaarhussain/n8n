@@ -31,3 +31,19 @@ def test_shortcut_install_is_idempotent_and_preserves_other_commands(tmp_path):
     shortcut.write_text('another project')
     module.install_shortcut(shortcut, target, 'fallback')
     assert shortcut.read_text() == 'another project'
+
+
+def test_vps_shortcut_and_legacy_alias_are_installed(monkeypatch):
+    path = Path(__file__).resolve().parents[1]/'scripts/install-helper.py'
+    spec = importlib.util.spec_from_file_location('install_helper_vps', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    installed = {}
+    monkeypatch.setattr(module, 'install_shortcut', lambda shortcut, target, fallback:
+                        installed.update({shortcut.name: (target, fallback)}))
+    module.main()
+    assert installed['vps'] == (Path('/usr/local/bin/n8n-live'), 'sudo n8n-live vps')
+    assert 'vps-manage' in installed
+    runner = (path.parent/'n8n-live').read_text()
+    assert '[[ $(basename "$0") == vps ]] && cmd=vps' in runner
+    assert 'vps|vps-manage) backup; python3 scripts/vps.py' in runner

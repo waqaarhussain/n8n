@@ -65,6 +65,24 @@ const forced="case \"$SSH_ORIGINAL_COMMAND\" in status) cat /proc/sys/kernel/ran
     assert(lines.some(line=>line.includes('shutdown -r now')));
   } finally {fs.rmSync(dir,{recursive:true,force:true});}
 
+  // Credential changes may use an existing sudo-capable account for updates,
+  // but verification must never install an unrestricted or root reboot key.
+  const verified=[];
+  class VerifySSH extends SSH {
+    async connect(options) {assert.equal(options.username,'operator');await super.connect(options);}
+    async execCommand(command) {verified.push(command);return {code:0,stdout:'0'};}
+  }
+  const verifyPayload={credential:{...payload.credential,username:'operator'},verify_only:true,
+    expected_key:result.host_key};
+  assert.deepEqual(await setup(verifyPayload,VerifySSH),result);
+  assert.deepEqual(verified,['sudo -n id -u']);
+  class NoSudo extends VerifySSH {
+    async execCommand() {return {code:1,stdout:'',stderr:'sudo password required'};}
+  }
+  await assert.rejects(setup(verifyPayload,NoSudo),/SSH_ROOT_CHECK/);
+  await assert.rejects(setup({...verifyPayload,expected_key:'ssh-ed25519 changed'},VerifySSH),/SSH_HOST_KEY/);
+  await assert.rejects(setup({...payload,credential:{...payload.credential,username:'operator'}},VerifySSH));
+
   await assert.rejects(setup({...payload,expected_key:'ssh-ed25519 different'},SSH));
   await assert.rejects(setup({...payload,forced_command:'reboot now'},SSH));
   const wf=require('/tmp/vps-generated.json');

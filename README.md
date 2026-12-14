@@ -423,11 +423,29 @@ update without resetting history, re-importing or republishing the workflow.
 
 ### Multiple VPS servers and Telegram reboot controls
 
-After updating, run `sudo vps-manage` (or `sudo n8n-live vps-manage`) on the n8n
-host. It takes a private backup, keeps the original VPS/SSH credential and prompts
-for additional IPs, unique display names, ports and hidden root passwords. Enter a
-blank IP when finished. Addresses/passwords stay on the host; native n8n credentials
-remain encrypted. The additional private inventory is `config/vps.json` (0600).
+After updating with `sudo n8n-live update </dev/null`, run `vps` on the n8n
+host. The shortcut requests sudo itself. `sudo n8n-live vps` and the older
+`vps-manage` command open the same numbered menu:
+
+- **Add**: enter the IP, display name, SSH port, username and hidden password.
+- **Change**: select a saved server; blank fields keep their current values,
+  including the hidden password. Rename or update connection details here.
+- **Delete**: select and confirm removal from weekly updates and Telegram reboot
+  choices. Existing encrypted credentials and remote SSH access are retained,
+  since another workflow may use them. Deleting the final server leaves a harmless
+  empty maintenance workflow; it cannot run any server updates.
+- **Rebuild**: regenerate the workflow from saved servers, also useful after a
+  failed import. **Exit** leaves the inventory unchanged.
+
+A private backup is taken before opening the manager. Addresses/passwords stay on
+the host; native n8n credentials remain encrypted. The additional private inventory
+is `config/vps.json` (0600). New login details are checked over SSH before saving.
+Non-root logins need existing passwordless sudo for weekly updates; the manager
+never grants sudo. Telegram reboot setup currently requires a root SSH login and
+is disabled for non-root entries. Changing the target or username assigns a new
+server identity, so previously opened Telegram menus cannot act on the new target.
+The n8n host stays protected when its entry is edited or removed.
+
 The manager regenerates only **VPS weekly updates**, initially inactive, so publish
 that workflow again afterwards. Monday midnight Europe/London remains the schedule.
 It attempts each server sequentially, puts the n8n host last and records per-server

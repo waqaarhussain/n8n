@@ -10,6 +10,7 @@ cmd=${1:-update}
 [[ $(basename "$0") == school-import ]] && cmd=school-import
 [[ $(basename "$0") == telegram ]] && cmd=telegram
 [[ $(basename "$0") == school-groups ]] && cmd=school-groups
+[[ $(basename "$0") == vps ]] && cmd=vps
 [[ $(basename "$0") == vps-manage ]] && cmd=vps-manage
 [[ $(basename "$0") == school-reset ]] && cmd=school-reset
 backup() {
@@ -86,7 +87,7 @@ case "$cmd" in
     python3 scripts/import-school.py
     ;;
   reboot-setup) backup; python3 scripts/vps.py --keys-only ;;
-  vps-manage) backup; python3 scripts/vps.py ;;
+  vps|vps-manage) backup; python3 scripts/vps.py ;;
   vps-import) python3 scripts/import-vps.py ;;
   school-groups)
     docker compose -f compose.yml -f compose.setup.yml run --rm --no-deps --user 0:0 school-bridge python school_history.py groups
@@ -140,5 +141,5 @@ case "$cmd" in
     docker compose up -d --wait --wait-timeout 180 </dev/null
     docker compose exec -T n8n n8n --version </dev/null
     ;;
-  *) echo 'Usage: n8n-live {helper|telegram|telegram-status|work-bot|work-bot-status|update|backup|setup|check-icloud|check-mail|remove-whatsapp|setup-textmebot|check-textmebot|enable-textmebot|school-import|vps-import|vps-manage|school-groups|school-reset|web|review-last|stats|stats-reset|status|logs|upgrade-engine}'; exit 2 ;;
+  *) echo 'Usage: n8n-live {helper|telegram|telegram-status|work-bot|work-bot-status|update|backup|setup|check-icloud|check-mail|remove-whatsapp|setup-textmebot|check-textmebot|enable-textmebot|school-import|vps-import|vps|vps-manage|school-groups|school-reset|web|review-last|stats|stats-reset|status|logs|upgrade-engine}'; exit 2 ;;
 esac
