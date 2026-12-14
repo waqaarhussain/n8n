@@ -1,5 +1,7 @@
 """Private multi-VPS inventory, workflow generation and restricted reboot keys."""
 import ast
+from copy import deepcopy
+import shlex
 import getpass
 import ipaddress
 import json
@@ -204,36 +206,116 @@ def migrate(settings):
     print('Kept existing VPS: ' + name)
 
 
-def add(settings):
-    while True:
-        host = input('VPS IP to add [Enter finishes]: ').strip()
-        if not host:
-            return
-        host = address(host)
-        if any(s['host'] == host for s in settings['servers']):
-            print('Already saved; use its existing entry.')
-            continue
-        name = input('Display name: ').strip()
-        if not name or len(name) > 100 or any(not c.isprintable() for c in name) or any(s['name'].casefold() == name.casefold() for s in settings['servers']):
-            raise ValueError('Use a unique display name of 1–100 printable characters')
-        port = int(input('SSH port [22]: ').strip() or '22')
-        if not 1 <= port <= 65535:
-            raise ValueError('Invalid SSH port')
-        is_self = host in self_addresses() or input('Is this the n8n host? [y/N]: ').strip().lower() == 'y'
-        password = getpass.getpass('Root SSH password (hidden): ')
-        if not password:
-            raise ValueError('Root SSH password is required')
-        sid = secrets.token_hex(6)
-        server = {'id': sid, 'host': host, 'port': port, 'name': name,
-                  'credential_id': 'WeeklyVps_' + sid, 'credential_name': 'Weekly VPS ' + name,
-                  'is_n8n_host': is_self, 'reboot_ready': False}
-        data = {'host': host, 'port': port, 'username': 'root', 'password': password}
-        import_value([{'id':server['credential_id'], 'name':server['credential_name'], 'type':'sshPassword', 'data':data}], 'credentials')
+def choose_server(settings):
+    value = input('Server number [Enter cancels]: ').strip()
+    if not value:
+        return None
+    if not value.isdigit() or not 1 <= int(value) <= len(settings['servers']):
+        raise SetupError('Choose a listed server number')
+    return settings['servers'][int(value)-1]
+
+
+def edit_server(settings, original=None):
+    """Validate a candidate before replacing the saved inventory or credentials."""
+    old = credential(original['credential_id']) if original else {}
+    def field(label, current):
+        return input(label + (' [' + str(current) + ']' if current else '') + ': ').strip() or current
+    host = field('VPS IP' if original else 'VPS IP [Enter cancels]', original['host'] if original else '')
+    if not host:
+        return False
+    host = address(host)
+    name = field('Display name', original['name'] if original else '')
+    if (not name or len(name) > 100 or any(not c.isprintable() for c in name)
+            or any(s is not original and s['name'].casefold() == name.casefold() for s in settings['servers'])):
+        raise SetupError('Use a unique display name of 1 to 100 printable characters')
+    if any(s is not original and address(s['host']) == host for s in settings['servers']):
+        raise SetupError('That IP is already saved; choose Change for its existing entry')
+    port = int(field('SSH port', original.get('port', 22) if original else 22))
+    if not 1 <= port <= 65535:
+        raise SetupError('SSH port must be between 1 and 65535')
+    username = field('SSH username', old.get('username', 'root'))
+    if not re.fullmatch(r'[a-zA-Z_][a-zA-Z0-9_.-]{0,63}[$]?', username):
+        raise SetupError('Use a valid SSH username')
+    is_self = bool(original and protected(original, settings)) or host in self_addresses() or host in settings.get('protected_hosts', [])
+    if not is_self:
+        is_self = input('Is this the n8n host? [y/N]: ').strip().lower() == 'y'
+    password = getpass.getpass('SSH password (hidden)' + (' [Enter keeps saved password]' if original else '') + ': ')
+    password = password or old.get('password', '')
+    if not password:
+        raise SetupError('SSH password is required')
+    data = {**old, 'host': host, 'port': port, 'username': username, 'password': password}
+    target_changed = bool(original and (host != original['host'] or port != original.get('port', 22)
+                                       or username != old.get('username', 'root')))
+    sid = secrets.token_hex(6) if original is None or target_changed else original['id']
+    server = deepcopy(original) if original and not target_changed else {}
+    # Every credential edit gets its own identity, so unrelated workflows using
+    # the original credential are never silently redirected to another server.
+    cid = 'WeeklyVps_' + secrets.token_hex(6)
+    if original and host == original['host'] and port == original.get('port', 22) and original.get('host_key'):
+        server['host_key'] = original['host_key']
+    server.update(id=sid, host=host, port=port, username=username, name=name,
+                  credential_id=cid, credential_name='Weekly VPS ' + name,
+                  is_n8n_host=is_self, reboot_ready=False)
+    if original and data == old and name == original['name'] and is_self == original.get('is_n8n_host', False):
+        print('No changes made.')
+        return False
+    if username == 'root' and not is_self:
+        setup_key(server, data)
+    else:
+        # Non-root maintenance requires existing passwordless sudo. We never
+        # grant sudo or install a root reboot key using a non-root credential.
+        result = docker('exec', '-T', '-e', 'NODE_OPTIONS=', 'n8n', 'node', '-e',
+                        Path('scripts/vps-ssh-setup.cjs').read_text(),
+                        input=json.dumps({'credential': data, 'verify_only': True,
+                                          'expected_key': server.get('host_key', '')}), timeout=45)
+        server['host_key'] = json.loads(result.stdout)['host_key']
+        if username != 'root':
+            print('Weekly updates use sudo -n. Telegram reboot is unavailable for this non-root login.')
+    import_value([{'id': cid, 'name': server['credential_name'], 'type': 'sshPassword', 'data': data}], 'credentials')
+    if original:
+        settings['servers'][settings['servers'].index(original)] = server
+    else:
         settings['servers'].append(server)
-        if is_self:
-            settings.setdefault('protected_hosts', []).append(host)
-        save(settings)
-        print('Saved: ' + name + (' (n8n host: update only, no Telegram reboot)' if is_self else ''))
+    if is_self:
+        hosts = settings.setdefault('protected_hosts', [])
+        if host not in hosts:
+            hosts.append(host)
+    save(settings)
+    print('Saved: ' + name)
+    return True
+
+
+def manage(settings):
+    while True:
+        print('\nSaved VPS servers:')
+        for number, server in enumerate(settings['servers'], 1):
+            suffix = ' (n8n host; reboot blocked)' if protected(server, settings) else ''
+            print(f"{number}. {server['name']} | {server['host']}:{server.get('port', 22)}{suffix}")
+        print('\n1) Add\n2) Change\n3) Delete\n4) Rebuild weekly workflow / prepare saved servers\n0) Exit')
+        choice = input('Choose action: ').strip()
+        if choice in ('', '0'):
+            return False
+        if choice == '1':
+            if edit_server(settings):
+                return True
+        elif choice == '2':
+            server = choose_server(settings)
+            if server and edit_server(settings, server):
+                return True
+        elif choice == '3':
+            server = choose_server(settings)
+            if server and input('Delete ' + server['name'] + ' from weekly updates and Telegram? [y/N]: ').strip().lower() == 'y':
+                settings['servers'].remove(server)
+                # Keep host protection and encrypted credentials: other workflows
+                # may still use those credentials. Removing inventory disables
+                # both new and previously opened Telegram reboot selections.
+                save(settings)
+                print('Removed: ' + server['name'])
+                return True
+        elif choice == '4':
+            return True
+        else:
+            print('Choose a listed action.')
 
 
 def build_workflow(servers):
@@ -254,6 +336,8 @@ def build_workflow(servers):
         ssh.update(id='ssh-'+server['id'], name=ssh_name, position=[x+240,0], onError='continueRegularOutput')
         ssh['parameters']['command'] = ssh['parameters']['command'].replace('export DEBIAN_FRONTEND=',
             "[ ! -f /run/n8n-reboot-pending ] || { echo 'A reboot is pending' >&2; exit 1; }\nexport DEBIAN_FRONTEND=")
+        if server.get('username', 'root') != 'root':
+            ssh['parameters']['command'] = 'sudo -n /bin/bash -c ' + shlex.quote(ssh['parameters']['command'])
         ssh['credentials'] = {'sshPassword':{'id':server['credential_id'], 'name':server['credential_name']}}
         workflow['nodes'].append(ssh)
         code = """const r = $input.first().json;
@@ -271,7 +355,12 @@ reboot_required:ok && markers[0].endsWith('1')}}];""".replace('NAME', json.dumps
         results.append(result_name)
     summary = {'id':'summary','name':'VPS reboot summary','type':'n8n-nodes-base.code','typeVersion':2,
         'position':[240+len(ordered)*720,0], 'parameters':{'jsCode':'return ['+','.join('$('+json.dumps(n)+').first()' for n in results)+'];'}}
-    workflow['nodes'].append(summary); link(previous, summary['name'])
+    workflow['nodes'].append(summary)
+    if previous:
+        link(previous, summary['name'])
+    else:
+        for trigger in template['nodes'][:2]:
+            link(trigger['name'], summary['name'])
     check = {'id':'check','name':'Any update failed?','type':'n8n-nodes-base.if','typeVersion':2.2,'position':[summary['position'][0]+240,0],
         'parameters':{'conditions':{'options':{'caseSensitive':True,'leftValue':'','typeValidation':'strict','version':2},
         'conditions':[{'id':'failed','leftValue':"={{ $('VPS reboot summary').all().some(i => i.json.update_status !== 'success') }}",'rightValue':True,
@@ -290,19 +379,23 @@ def main(keys_only=False):
     try:
         settings = load()
         stage = 'reading existing workflow'
-        migrate(settings)
-        print('Saved servers: ' + ', '.join(s['name'] for s in settings['servers']))
-        print('Only enter an IP to ADD a new server. Press Enter to prepare the saved servers.')
-        stage = 'adding a new server'
-        if not keys_only:
-            add(settings)
-        if not settings['servers']:
-            raise ValueError('No VPS servers saved')
+        if not CONFIG.exists():
+            migrate(settings)
+        # Persist protection through edits/deletion even for older inventories
+        # that recorded only the per-server flag.
+        hosts = settings.setdefault('protected_hosts', [])
+        for server in settings['servers']:
+            if protected(server, settings) and server['host'] not in hosts:
+                hosts.append(server['host'])
+        stage = 'managing saved servers'
+        if not keys_only and not manage(settings):
+            return
         for server in settings['servers']:
             label = json.dumps(server['name'], ensure_ascii=True)
             stage = 'checking protection for ' + label
-            if protected(server, settings):
-                server['is_n8n_host'] = True
+            if protected(server, settings) or server.get('username', 'root') != 'root':
+                if protected(server, settings):
+                    server['is_n8n_host'] = True
                 server['reboot_ready'] = False
             elif not server.get('reboot_ready') or server.get('reboot_key_version') != KEY_VERSION or not (KEYS/server['id']).is_file() or not (KEYS/(server['id']+'.known_hosts')).is_file():
                 stage = 'exporting saved SSH credential for ' + label
@@ -323,7 +416,7 @@ def main(keys_only=False):
         print('Imported INACTIVE: VPS weekly updates. Publish it again for Mondays 00:00 UK.')
         print('Saved display names are used in Telegram. Send reboot to select one or more eligible servers.')
         print('The n8n host updates last and cannot be rebooted through Telegram. No upgrades or reboots were run by setup.')
-    except (OSError, ValueError, subprocess.SubprocessError, KeyError, StopIteration) as error:
+    except (OSError, ValueError, subprocess.SubprocessError, KeyError, StopIteration, EOFError) as error:
         # Exception text and captured CLI output can include secrets.
         detail = type(error).__name__
         if isinstance(error, subprocess.CalledProcessError):

@@ -317,7 +317,7 @@ def test_manager_reports_failed_stage_without_secrets(state, monkeypatch, failed
     settings['telegram_reboot_enabled'] = False
     vps.save(settings)
     monkeypatch.setattr(vps, 'migrate', lambda _: None)
-    monkeypatch.setattr(vps, 'add', lambda _: None)
+    monkeypatch.setattr(vps, 'manage', lambda _: True)
     def fail(*args, **kwargs):
         raise subprocess.CalledProcessError(1, ['secret-command'], output='private-password', stderr='private-token')
     monkeypatch.setattr(vps, 'credential', fail if failed_step == 'credential' else lambda _: {})
@@ -502,7 +502,7 @@ def test_keys_only_upgrade_skips_prompt_and_workflow_import(state,monkeypatch):
     vps.save(settings)
     monkeypatch.setattr(vps,'migrate',lambda _:None)
     add=MagicMock();imports=MagicMock()
-    monkeypatch.setattr(vps,'add',add);monkeypatch.setattr(vps,'import_value',imports)
+    monkeypatch.setattr(vps,'manage',add);monkeypatch.setattr(vps,'import_value',imports)
     monkeypatch.setattr(vps,'credential',lambda _: {})
     def setup(server,data): server['reboot_key_version']=vps.KEY_VERSION
     install=MagicMock(side_effect=setup);monkeypatch.setattr(vps,'setup_key',install)

@@ -7,14 +7,14 @@ const {NodeSSH} = nodes('node-ssh');
 const quote = s => "'" + s.replace(/'/g, "'\\''") + "'";
 async function setup(payload, SSH = NodeSSH) {
   const c = payload.credential;
-  if (c.username !== 'root' || !/^[0-9a-fA-F:.]+$/.test(c.host) || !/^ssh-ed25519 [A-Za-z0-9+/=]+(?: [^\r\n]*)?$/.test(payload.public_key)) throw new Error('Invalid setup');
+  if (!(/^[a-zA-Z_][a-zA-Z0-9_.-]{0,63}[$]?$/.test(c.username)) || !/^[0-9a-fA-F:.]+$/.test(c.host) || (!payload.verify_only && !/^ssh-ed25519 [A-Za-z0-9+/=]+(?: [^\r\n]*)?$/.test(payload.public_key))) throw new Error('Invalid setup');
   const expected = "case \"$SSH_ORIGINAL_COMMAND\" in status) cat /proc/sys/kernel/random/boot_id;; reboot) flock -n /var/lock/n8n-weekly-apt.lock sh -c 'test ! -e /run/n8n-reboot-pending && touch /run/n8n-reboot-pending && /sbin/shutdown -r now';; *) exit 126;; esac";
-  if (payload.forced_command !== expected) throw new Error('Invalid restricted command');
+  if (!payload.verify_only && (c.username !== 'root' || payload.forced_command !== expected)) throw new Error('Invalid restricted command');
   let hostKey = '';
   const ssh = new SSH();
   let stage = 'SSH_CONNECT';
   try {
-    await ssh.connect({host:c.host, port:c.port || 22, username:'root', password:c.password,
+    await ssh.connect({host:c.host, port:c.port || 22, username:c.username, password:c.password,
       readyTimeout:15000,
       hostVerifier(key) {
         const type = key.subarray(4, 4 + key.readUInt32BE(0)).toString();
@@ -24,8 +24,9 @@ async function setup(payload, SSH = NodeSSH) {
         return matches;
       }});
     stage = 'SSH_ROOT_CHECK';
-    const check = await ssh.execCommand('id -u');
+    const check = await ssh.execCommand(c.username === 'root' ? 'id -u' : 'sudo -n id -u');
     if (check.code !== 0 || check.stdout.trim() !== '0' || !hostKey) throw new Error('Root/key check failed');
+    if (payload.verify_only) return {host_key:hostKey};
     const line = 'restrict,command=' + JSON.stringify(expected) + ' ' + payload.public_key;
     const identity = payload.public_key.split(' ').slice(0,2).join(' ');
     const command = "umask 077; install -d -m 700 /root/.ssh && touch /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys && tmp=$(mktemp /root/.ssh/authorized_keys.XXXXXX) && { grep -vF -- " + quote(identity) + " /root/.ssh/authorized_keys > \"$tmp\"; code=$?; [ \"$code\" -le 1 ]; } && printf '\\n%s\\n' " + quote(line) + " >> \"$tmp\" && chmod 600 \"$tmp\" && mv \"$tmp\" /root/.ssh/authorized_keys";
