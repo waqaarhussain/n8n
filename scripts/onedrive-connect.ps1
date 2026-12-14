@@ -1,11 +1,12 @@
 # Run locally on Windows. Never send the connection token to chat or GitHub.
-param([string]$RcloneVersion = '', [switch]$TestOnly)
+param([string]$RcloneVersion = '', [string]$AccountEmail = '', [switch]$TestOnly)
 $ErrorActionPreference = 'Stop'
 
 function Get-ConnectionToken([string]$OutputText) {
     $found = [regex]::Match($OutputText, '(?s)\{.*\}')
     if (-not $found.Success) { throw 'Microsoft sign-in did not return a connection token. Please retry.' }
-    $token = $found.Value | ConvertFrom-Json
+    try { $token = $found.Value | ConvertFrom-Json }
+    catch { throw 'Microsoft sign-in returned an invalid connection token. Please retry.' }
     if (-not $token.access_token -or -not $token.refresh_token) { throw 'Microsoft sign-in returned an incomplete token.' }
     return ($token | ConvertTo-Json -Compress -Depth 10)
 }
@@ -15,6 +16,71 @@ function Get-ReleaseHash([string]$Manifest, [string]$FileName) {
     $found = [regex]::Match($Manifest, "(?m)^([0-9a-fA-F]{64})\s+\*?$escaped\r?$")
     if (-not $found.Success) { throw 'The official download checksum was not found. Nothing executed.' }
     return $found.Groups[1].Value.ToLowerInvariant()
+}
+
+function Get-VerifiedRclone([string]$Version, [string]$Directory, [string]$Architecture = 'amd64') {
+    if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or $Architecture -notin @('amd64', 'arm64')) {
+        throw 'Invalid rclone release or architecture.'
+    }
+    $fileName = "rclone-v$Version-windows-$Architecture.zip"
+    $baseUrl = "https://downloads.rclone.org/v$Version"
+    $zip = Join-Path $Directory $fileName
+    $checksumFile = Join-Path $Directory 'SHA256SUMS'
+    Invoke-WebRequest "$baseUrl/$fileName" -OutFile $zip -UseBasicParsing
+    # The server sends application/octet-stream. Windows PowerShell 5.1 exposes
+    # .Content as byte[], whose [string] cast produces numbers instead of text.
+    # Read the downloaded bytes as UTF-8 explicitly, preserving the actual file.
+    Invoke-WebRequest "$baseUrl/SHA256SUMS" -OutFile $checksumFile -UseBasicParsing
+    $manifest = Get-Content -LiteralPath $checksumFile -Raw -Encoding UTF8
+    $expected = Get-ReleaseHash $manifest $fileName
+    if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) {
+        throw 'Download verification failed. Nothing executed.'
+    }
+    Expand-Archive -Path $zip -DestinationPath $Directory
+    return (Join-Path $Directory "rclone-v$Version-windows-$Architecture/rclone.exe")
+}
+
+function Get-PersonalAuthUrl([string]$Email = '') {
+    $url = 'https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize'
+    if ($Email) {
+        if ($Email -notmatch '^[^\s@]+@[^\s@]+$') { throw 'Enter a valid personal Microsoft email address.' }
+        $url += '?login_hint=' + [uri]::EscapeDataString($Email)
+    }
+    return $url
+}
+
+function Invoke-PrivateProcess([string]$Executable, [string[]]$Arguments) {
+    $start = New-Object System.Diagnostics.ProcessStartInfo
+    $start.FileName = $Executable
+    # These values are trusted paths and the validated Microsoft URL, not shell
+    # commands. UseShellExecute=false prevents cmd interpretation of URL '&'.
+    $quoted = foreach ($value in $Arguments) {
+        if ($value.Contains('"') -or $value.Contains("`r") -or $value.Contains("`n")) { throw 'Invalid process argument.' }
+        '"' + $value + '"'
+    }
+    $start.Arguments = $quoted -join ' '
+    $start.UseShellExecute = $false
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.CreateNoWindow = $true
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $start
+    $started = $false
+    try {
+        [void]$process.Start()
+        $started = $true
+        $outputTask = $process.StandardOutput.ReadToEndAsync()
+        # rclone writes normal sign-in instructions to stderr. PowerShell 5.1
+        # would otherwise treat them as NativeCommandError under Stop. Keep
+        # private stdout separate and display only the non-secret instructions.
+        while ($null -ne ($line = $process.StandardError.ReadLine())) { Write-Host $line }
+        $process.WaitForExit()
+        if ($process.ExitCode -ne 0) { throw 'Microsoft sign-in did not finish. Please retry.' }
+        return $outputTask.GetAwaiter().GetResult()
+    } finally {
+        if ($started -and -not $process.HasExited) { $process.Kill() }
+        $process.Dispose()
+    }
 }
 
 if ($TestOnly) { return }
@@ -28,26 +94,16 @@ try {
         if (-not $match.Success) { throw 'Cannot identify the official rclone release.' }
         $RcloneVersion = $match.Groups[1].Value
     }
-    if ($RcloneVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid rclone release.' }
     $architecture = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }
-    $fileName = "rclone-v$RcloneVersion-windows-$architecture.zip"
-    $baseUrl = "https://downloads.rclone.org/v$RcloneVersion"
-    Write-Host 'Downloading the official portable sign-in helper. No admin installation needed.'
-    $zip = Join-Path $downloadDir $fileName
-    Invoke-WebRequest "$baseUrl/$fileName" -OutFile $zip -UseBasicParsing
-    $manifest = [string](Invoke-WebRequest "$baseUrl/SHA256SUMS" -UseBasicParsing).Content
-    $expected = Get-ReleaseHash $manifest $fileName
-    if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) {
-        throw 'Download verification failed. Nothing executed.'
-    }
-    Expand-Archive -Path $zip -DestinationPath $downloadDir
-    $exe = Join-Path $downloadDir "rclone-v$RcloneVersion-windows-$architecture/rclone.exe"
+    Write-Host 'Downloading and verifying the official portable sign-in helper. No admin installation needed.'
+    $exe = Get-VerifiedRclone $RcloneVersion $downloadDir $architecture
     Write-Host 'Sign in with your PERSONAL Microsoft account in the browser and approve MFA.'
     # Capture stdout so bearer tokens are never printed. Login instructions stay
     # on stderr; the browser opens automatically on this Windows PC.
-    $outputLines = & $exe authorize onedrive --config (Join-Path $downloadDir 'rclone.conf')
-    if ($LASTEXITCODE -ne 0) { throw 'Microsoft sign-in did not finish. Please retry.' }
-    $connection = Get-ConnectionToken ($outputLines -join "`n")
+    if ($AccountEmail) { Write-Host ('Choose your personal account: ' + $AccountEmail) }
+    $authUrl = Get-PersonalAuthUrl $AccountEmail
+    $privateOutput = Invoke-PrivateProcess $exe @('authorize', 'onedrive', '--config', (Join-Path $downloadDir 'rclone.conf'), '--onedrive-auth-url', $authUrl)
+    $connection = Get-ConnectionToken $privateOutput
     Set-Clipboard -Value $connection
     Write-Host 'Connected. Token copied to your clipboard.'
     Write-Host 'Paste it into the HIDDEN token prompt on your VPS, then press Enter.'
