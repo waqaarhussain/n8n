@@ -23,7 +23,31 @@ that exact release and the patched 2.50.9 recovery path. A moving `stable` tag c
 no longer unexpectedly introduce an untested major version during a fresh install.
 Normal `update-live` updates project code while preserving the current engine pin.
 
-## Install
+## Fresh VPS: restore your OneDrive backup
+
+For a reset or replacement server, run this on a **fresh Ubuntu 24.04 VPS**:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/waqaarhussain/n8n/main/bootstrap.sh -o /tmp/n8n-restore.sh && sudo bash /tmp/n8n-restore.sh --restore-onedrive
+```
+
+Sign into your personal OneDrive using the Windows PowerShell command displayed
+by the helper, provide the **same backup folder link/path** and enter your saved
+**recovery password**. It automatically finds the latest completed backup,
+verifies it, and restores the matching application code, database, workflows,
+users, encrypted credentials, Telegram settings/state and VPS SSH keys/host pins.
+The daily OneDrive backup schedule is reconnected after the restore succeeds.
+
+Stop or wipe the old n8n instance before confirming restore. Supply the new VPS's
+public IP/hostname when prompted. After restoration, run `vps` to review the n8n
+host's changed SSH details, then publish **VPS weekly updates** again. Other
+restored workflow settings and your existing n8n login carry over. Restore
+requires a fresh target and refuses to overwrite an existing installation.
+
+## First installation without a backup
+
+Use the following only when you want a new, empty installation rather than
+restoring your saved OneDrive backup.
 
 Run on **Ubuntu 24.04** over SSH:
 
