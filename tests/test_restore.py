@@ -122,8 +122,13 @@ def test_backup_does_not_consume_following_pasted_commands(tmp_path,mode):
     import sys
     root=Path(__file__).resolve().parents[1]
     source=(root/'scripts/n8n-live').read_text()
-    function=source[source.index('backup() {'):source.index('\ncase "$cmd" in')]
+    function=source[source.index('backup() ('):source.index('\ncase "$cmd" in')]
     (tmp_path/'config').mkdir();(tmp_path/'data').mkdir();(tmp_path/'scripts').mkdir();(tmp_path/'bin').mkdir()
+    (tmp_path/'engine').mkdir()
+    for name in ('fast-mail.cjs', 'weekly-ssh.cjs'):
+        source_file = tmp_path/'engine'/name
+        source_file.write_text('// public code fixture')
+        source_file.chmod(0o600)
     (tmp_path/'config/settings.json').write_text('{}')
     (tmp_path/'data/state.sqlite3').write_bytes(b'fixture')
     (tmp_path/'.env').write_text('N8N_IMAGE=docker.n8n.io/n8nio/n8n@sha256:'+('a'*64)+'\nN8N_ENCRYPTION_KEY=test\nPOSTGRES_PASSWORD=test\n')
@@ -148,11 +153,16 @@ elif 'config' in args:
                       'git':'#!/bin/sh\nif [ "$1" = rev-parse ]; then printf "%040d\\n" 1; fi\n'}.items():
         path=tmp_path/'bin'/name;path.write_text(text);path.chmod(0o755)
     env={**os.environ,'PATH':str(tmp_path/'bin')+':'+str(Path(sys.executable).parent)+':'+os.environ['PATH']}
-    result=subprocess.run(['bash'],input='set -euo pipefail\n'+function+'\nbackup '+mode+'\nprintf "AFTER_BACKUP\\n"\n',
+    result=subprocess.run(['bash'],input='set -euo pipefail\numask 022\n'+function+'\nbackup '+mode+'\nprintf "AFTER_BACKUP\\n"\numask\n',
                           cwd=tmp_path,env=env,text=True,capture_output=True,check=True)
     assert 'Backup checks passed.' in result.stdout
     assert 'AFTER_BACKUP' in result.stdout
+    assert result.stdout.strip().endswith('0022'), 'private backup umask leaked to caller'
+    for name in ('fast-mail.cjs', 'weekly-ssh.cjs'):
+        assert (tmp_path/'engine'/name).stat().st_mode & 0o777 == 0o644
+    assert (tmp_path/'backups').stat().st_mode & 0o077 == 0
     saved=next((tmp_path/'backups').iterdir())
     assert (saved/'config/settings.json').exists()
     commands=[json.loads(line) for line in (tmp_path/'docker-calls').read_text().splitlines()]
     assert any('up' in command for command in commands)==(mode=='')
+

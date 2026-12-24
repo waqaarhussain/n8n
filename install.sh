@@ -40,6 +40,9 @@ if ! grep -q '^N8N_IMAGE=.*@sha256:' .env; then
   image_ref=$(docker image inspect "$n8n_release" --format '{{index .RepoDigests 0}}')
   python3 scripts/environment.py --image "$image_ref"
 fi
+# These public source files are read-only mounts used by the non-root n8n user.
+# A restore/checkout may have inherited a private umask.
+chmod 0644 engine/fast-mail.cjs engine/weekly-ssh.cjs
 docker compose config --quiet
 docker compose build school-bridge </dev/null
 if [[ -n $restore_dir ]]; then
@@ -81,3 +84,4 @@ if [[ -n $restore_dir ]]; then
 else
   python3 scripts/finish.py
 fi
+

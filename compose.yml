@@ -51,6 +51,14 @@ services:
       - ./workflows:/workflows:ro
       - ./engine/fast-mail.cjs:/opt/n8n-fast-mail.cjs:ro
       - ./engine/weekly-ssh.cjs:/opt/n8n-weekly-ssh.cjs:ro
+    healthcheck:
+      # Wait for the actual editor/API readiness, not merely a running container.
+      # Avoid loading either SSH/IMAP hook in the small healthcheck process.
+      test: [CMD, env, -u, NODE_OPTIONS, node, -e, "fetch('http://127.0.0.1:5678/healthz/readiness').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 20s
     depends_on:
       postgres:
         condition: service_healthy
