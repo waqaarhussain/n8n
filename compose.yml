@@ -37,7 +37,9 @@ services:
       N8N_SECURE_COOKIE: ${N8N_SECURE_COOKIE:-true}
       N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: 'true'
       N8N_DIAGNOSTICS_ENABLED: 'false'
-      NODE_OPTIONS: '--require=/opt/n8n-fast-mail.cjs'
+      NODE_OPTIONS: '--require=/opt/n8n-fast-mail.cjs --require=/opt/n8n-weekly-ssh.cjs'
+      # Keep the default for other workflows; permit a separately bounded VPS run.
+      EXECUTIONS_TIMEOUT_MAX: '86400'
       N8N_FAST_MAIL_SECONDS: ${N8N_FAST_MAIL_SECONDS:-10}
       EXECUTIONS_DATA_MAX_AGE: '168'
       EXECUTIONS_DATA_PRUNE: 'true'
@@ -48,6 +50,7 @@ services:
       - n8n_data:/home/node/.n8n
       - ./workflows:/workflows:ro
       - ./engine/fast-mail.cjs:/opt/n8n-fast-mail.cjs:ro
+      - ./engine/weekly-ssh.cjs:/opt/n8n-weekly-ssh.cjs:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -88,3 +91,4 @@ volumes:
   n8n_data:
   caddy_data:
   caddy_config:
+

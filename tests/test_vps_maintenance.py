@@ -111,7 +111,7 @@ assert.throws(() => run(input(0, 'N8N_REBOOT_REQUIRED=0\\nN8N_REBOOT_REQUIRED=1'
     subprocess.run(['node', '-e', script], check=True)
 
 
-@pytest.mark.parametrize('fail_at', ['', 'update', 'upgrade'])
+@pytest.mark.parametrize('fail_at', ['', 'update', 'upgrade', 'timeout'])
 def test_remote_update_script_exit_and_order(tmp_path, fail_at):
     # Run exactly the generated shell program with fake apt/flock/id binaries.
     # The system package manager is never invoked by tests.
@@ -121,6 +121,10 @@ def test_remote_update_script_exit_and_order(tmp_path, fail_at):
     log = tmp_path/'calls'
     for name, script in {
         'id': 'echo 0', 'flock': 'exit 0',
+        # Fake systemd-run starts only the test payload; never contact systemd.
+        'systemd-run': 'while [ "${1#--}" != "$1" ]; do shift; done; "$@"',
+        'journalctl': 'exit 0',
+        'timeout': '[ "$FAIL_AT" = timeout ] && exit 124; shift 2; "$@"',
         'apt-get': 'echo "$*" >> "$CALLS"; case "$*" in *"$FAIL_AT"*) [ -z "$FAIL_AT" ] || exit 100;; esac',
     }.items():
         p = bindir/name
@@ -129,7 +133,13 @@ def test_remote_update_script_exit_and_order(tmp_path, fail_at):
     command = WF['nodes'][3]['parameters']['command'].replace('/var/lock/n8n-weekly-apt.lock', str(tmp_path/'lock')).replace('/var/run/reboot-required', str(tmp_path/'reboot-required'))
     (tmp_path/'reboot-required').touch()
     proc = subprocess.run(['bash', '-c', command], env={**os.environ, 'PATH': str(bindir)+':'+os.environ['PATH'], 'CALLS': str(log), 'FAIL_AT': fail_at}, capture_output=True, text=True)
-    assert proc.returncode == (100 if fail_at else 0)
+    if fail_at == 'timeout':
+        assert proc.returncode == 124
+        assert not log.exists()
+        assert 'may still be running' in proc.stderr
+        assert 'N8N_REBOOT_REQUIRED=' not in proc.stdout
+        return
+    assert proc.returncode == (100 if fail_at else 0), proc.stderr
     lines = log.read_text().splitlines()
     assert ' update' in lines[0]
     assert len(lines) == (1 if fail_at == 'update' else 2)
@@ -202,3 +212,35 @@ def test_mixed_server_summary_only_claims_success_for_successful_results():
     text=tg.maintenance_text(tg.maintenance_results(flatten(graph)))
     assert 'Server A updated successfully ✅ no reboot required' in text and 'Server B updated successfully ✅ reboot required' in text
     assert 'Failed server' not in text
+
+
+
+def test_weekly_ssh_client_deadline_does_not_block_next_vps():
+    script = r'''
+process.env.N8N_WEEKLY_SSH_TEST = '1';
+const assert = require('node:assert/strict');
+const { install, DEADLINE_MS } = require('./engine/weekly-ssh.cjs');
+assert.equal(DEADLINE_MS, 46 * 60 * 1000);
+let disposed = 0;
+class SSH {
+  async execCommand(command) {
+    if (command.includes('stalled')) return new Promise(() => {});
+    if (command.includes('offline')) throw new Error('offline');
+    if (command === 'unrelated') await new Promise(resolve => setTimeout(resolve, 35));
+    return {code:0, stdout:'N8N_REBOOT_REQUIRED=0', stderr:''};
+  }
+  dispose() { disposed++; }
+}
+(async () => {
+  install(SSH, 15);
+  install(SSH, 15);
+  const marker = '# N8N_WEEKLY_SSH_V2 ';
+  assert.equal((await new SSH().execCommand(marker+'stalled')).code, 124);
+  assert.equal(disposed, 1);
+  await assert.rejects(new SSH().execCommand(marker+'offline'), /offline/);
+  assert.equal((await new SSH().execCommand(marker+'healthy')).code, 0);
+  assert.equal((await new SSH().execCommand('unrelated')).code, 0);
+  assert.equal(disposed, 1);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+'''
+    subprocess.run(['node', '-e', script], cwd=ROOT, check=True)

@@ -96,6 +96,7 @@ case "$cmd" in
     ;;
   reboot-setup) backup; python3 scripts/vps.py --keys-only ;;
   vps|vps-manage) backup; python3 scripts/vps.py ;;
+  vps-list) python3 scripts/vps.py --list ;;
   vps-import) python3 scripts/import-vps.py ;;
   school-groups)
     docker compose -f compose.yml -f compose.setup.yml run --rm --no-deps --user 0:0 school-bridge python school_history.py groups
@@ -149,5 +150,6 @@ case "$cmd" in
     docker compose up -d --wait --wait-timeout 180 </dev/null
     docker compose exec -T n8n n8n --version </dev/null
     ;;
-  *) echo 'Usage: n8n-live {helper|telegram|telegram-status|work-bot|work-bot-status|update|backup|cloud-backup|setup|check-icloud|check-mail|remove-whatsapp|setup-textmebot|check-textmebot|enable-textmebot|school-import|vps-import|vps|vps-manage|school-groups|school-reset|web|review-last|stats|stats-reset|status|logs|upgrade-engine}'; exit 2 ;;
+  *) echo 'Usage: n8n-live {helper|telegram|telegram-status|work-bot|work-bot-status|update|backup|cloud-backup|setup|check-icloud|check-mail|remove-whatsapp|setup-textmebot|check-textmebot|enable-textmebot|school-import|vps-import|vps|vps-manage|vps-list|school-groups|school-reset|web|review-last|stats|stats-reset|status|logs|upgrade-engine}'; exit 2 ;;
 esac
+

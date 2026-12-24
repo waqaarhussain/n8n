@@ -179,7 +179,15 @@ def test_multi_server_workflow_preserves_schedule_attempts_all_and_host_last(sta
     wf=vps.build_workflow([server(3,is_n8n_host=True),server(1),server(2)])
     ssh=[n for n in wf['nodes'] if n['type']=='n8n-nodes-base.ssh']
     assert [n['credentials']['sshPassword']['id'] for n in ssh]==['Cred1','Cred2','Cred3']
-    assert all(n['onError']=='continueRegularOutput' for n in ssh)
+    assert all(n['onError']=='continueRegularOutput' and n['alwaysOutputData'] for n in ssh)
+    assert wf['settings']['executionTimeout']==14400
+    assert all(n['name'].startswith('Update ') and '[' in n['name'] for n in ssh)
+    assert all('N8N_WEEKLY_SSH_V2' in n['parameters']['command'] and '45m systemd-run' in n['parameters']['command'] for n in ssh)
+    assert all(' --pipe ' not in n['parameters']['command'] for n in ssh)
+    # Every result leads to the next VPS even if its update reports an error.
+    for i in range(2):
+        result = wf['connections']['Result '+server(i+1)['id']]['main'][0][0]['node']
+        assert result == 'VPS name '+server(i+2)['id']
     assert all('/run/n8n-reboot-pending' in n['parameters']['command'] for n in ssh)
     assert wf['active'] is False and wf['id']==vps.WORKFLOW_ID
     assert wf['nodes'][0]['parameters']['rule']['interval'][0]['expression']=='0 0 * * 1'
@@ -528,3 +536,4 @@ def test_failed_preboot_ssh_check_never_requests_reboot_or_online_job(state,monk
     reboot.assert_not_called()
     assert db.execute('SELECT count(*) FROM reboot_jobs').fetchone()[0]==0
     assert 'No reboot requested' in calls[-1][1]['text']
+

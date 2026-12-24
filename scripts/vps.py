@@ -285,6 +285,19 @@ def edit_server(settings, original=None):
     return True
 
 
+def list_saved():
+    if not CONFIG.exists():
+        print('No saved multi-VPS inventory. Open the VPS manager to check the existing workflow.')
+        return
+    servers = sorted(load()['servers'], key=lambda s: bool(s.get('is_n8n_host')))
+    print('Saved VPS inventory (weekly execution order after rebuild):')
+    for i, server in enumerate(servers, 1):
+        label = ' [n8n host]' if server.get('is_n8n_host') else ''
+        print(f"{i}. {server['name']} | {server['host']}:{server.get('port', 22)} | ID {server['id']}{label}")
+    if not servers:
+        print('No servers saved.')
+
+
 def manage(settings):
     while True:
         print('\nSaved VPS servers:')
@@ -322,29 +335,36 @@ def build_workflow(servers):
     template = json.loads(Path('workflows/vps-weekly-updates.json').read_text())
     workflow = {**template, 'active':False, 'nodes':template['nodes'][:2], 'connections':{},
                 'settings':{**template['settings'], 'saveExecutionProgress':True}}
+    # Budget 50 minutes per VPS (45-minute remote wait, 46-minute client
+    # deadline, connection/setup overhead); four hours for the usual small fleet.
+    budget = max(14400, len(servers) * 3000 + 600)
+    if budget > 86400:
+        raise SetupError('Too many servers for one bounded maintenance workflow.')
+    workflow['settings']['executionTimeout'] = budget
     # Running the host last reduces interruption to other maintenance work.
     ordered = sorted(servers, key=lambda s: bool(s.get('is_n8n_host')))
     results = []
     def link(a, b): workflow['connections'][a] = {'main':[[{'node':b, 'type':'main', 'index':0}]]}
     previous = None
     for i, server in enumerate(ordered):
-        node_name, ssh_name, result_name = 'VPS name '+server['id'], 'Update '+server['id'], 'Result '+server['id']
+        node_name = 'VPS name '+server['id']
+        ssh_name = 'Update '+server['name']+' ['+server['id']+']'
+        result_name = 'Result '+server['id']
         x = 240+i*720
         workflow['nodes'].append({'id':'name-'+server['id'], 'name':node_name, 'type':'n8n-nodes-base.code', 'typeVersion':2,
             'position':[x,0], 'parameters':{'jsCode':'return [{json: {vps_name: '+json.dumps(server['name'])+'}}];'}})
         ssh = json.loads(json.dumps(template['nodes'][3]))
-        ssh.update(id='ssh-'+server['id'], name=ssh_name, position=[x+240,0], onError='continueRegularOutput')
-        ssh['parameters']['command'] = ssh['parameters']['command'].replace('export DEBIAN_FRONTEND=',
-            "[ ! -f /run/n8n-reboot-pending ] || { echo 'A reboot is pending' >&2; exit 1; }\nexport DEBIAN_FRONTEND=")
+        ssh.update(id='ssh-'+server['id'], name=ssh_name, position=[x+240,0], onError='continueRegularOutput', alwaysOutputData=True)
         if server.get('username', 'root') != 'root':
             ssh['parameters']['command'] = 'sudo -n /bin/bash -c ' + shlex.quote(ssh['parameters']['command'])
         ssh['credentials'] = {'sshPassword':{'id':server['credential_id'], 'name':server['credential_name']}}
         workflow['nodes'].append(ssh)
-        code = """const r = $input.first().json;
+        code = """const r = $input.first()?.json || {};
 const markers = String(r.stdout || '').match(/^N8N_REBOOT_REQUIRED=([01])$/gm) || [];
 const ok = r.code === 0 && markers.length === 1;
 return [{json:{maintenance_version:1, vps_name:NAME, update_status:ok?'success':'failed',
-reboot_required:ok && markers[0].endsWith('1')}}];""".replace('NAME', json.dumps(server['name']))
+reboot_required:ok && markers[0].endsWith('1'),
+ failure_reason:ok?null:([124,137].includes(r.code)?'timeout_unconfirmed':(r.error?'ssh_error':'package_or_result_error'))}}];""".replace('NAME', json.dumps(server['name']))
         workflow['nodes'].append({'id':'result-'+server['id'], 'name':result_name,'type':'n8n-nodes-base.code','typeVersion':2,
             'position':[x+480,0], 'parameters':{'jsCode':code}})
         link(node_name, ssh_name); link(ssh_name, result_name)
@@ -428,4 +448,8 @@ def main(keys_only=False):
 
 
 if __name__ == '__main__':
-    main(keys_only=sys.argv[1:] == ['--keys-only'])
+    if sys.argv[1:] == ['--list']:
+        list_saved()
+    else:
+        main(keys_only=sys.argv[1:] == ['--keys-only'])
+

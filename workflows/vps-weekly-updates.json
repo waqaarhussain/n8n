@@ -56,7 +56,7 @@
         "authentication": "password",
         "resource": "command",
         "operation": "execute",
-        "command": "bash -s <<'N8N_MAINTENANCE'\nset -euo pipefail\n[ \"$(id -u)\" = 0 ] || { echo 'Root access required' >&2; exit 1; }\nexec 9>/var/lock/n8n-weekly-apt.lock\nflock -n 9 || { echo 'Another weekly update is running' >&2; exit 1; }\nexport DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a\napt-get -o DPkg::Lock::Timeout=600 -o APT::Update::Error-Mode=any update\napt-get -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade -y\nif [ -f /var/run/reboot-required ]; then\n  printf '\\nN8N_REBOOT_REQUIRED=1\\n'\nelse\n  printf '\\nN8N_REBOOT_REQUIRED=0\\n'\nfi\nN8N_MAINTENANCE",
+        "command": "bash -s <<'N8N_MAINTENANCE'\n# N8N_WEEKLY_SSH_V2\nset -euo pipefail\n[ \"$(id -u)\" = 0 ] || { echo 'Root access required' >&2; exit 1; }\n# Run apt in a separate systemd service, not the SSH session. A lost connection\n# or timeout must not kill dpkg mid-transaction.\njob=$(cat <<'N8N_APT_JOB'\nset -euo pipefail\nexec 9>/var/lock/n8n-weekly-apt.lock\nflock -n 9 || { echo 'Another weekly update is running' >&2; exit 1; }\n[ ! -f /run/n8n-reboot-pending ] || { echo 'A reboot is pending' >&2; exit 1; }\nexport DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a\napt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=600 -o APT::Update::Error-Mode=any update\napt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade -y\nN8N_APT_JOB\n)\nunit=\"n8n-weekly-apt-$(date +%s)-$$\"\nstatus=0\n# timeout applies only to the systemd-run waiting client; the service is\n# independent and retains its lock if still running. Never force-kill apt.\ntimeout --kill-after=10s 45m systemd-run --quiet --wait --collect --unit=\"$unit\" --property=Type=exec --property=StandardOutput=journal --property=StandardError=journal /bin/bash -c \"$job\" || status=$?\njournalctl --unit=\"$unit\" --no-pager --output=cat --lines=80 || true\nif [ \"$status\" != 0 ]; then\n  if [ \"$status\" = 124 ] || [ \"$status\" = 137 ]; then\n    echo 'Weekly update timed out; package job may still be running. Check the service journal before retrying.' >&2\n  fi\n  exit \"$status\"\nfi\nif [ -f /var/run/reboot-required ]; then\n  printf '\\nN8N_REBOOT_REQUIRED=1\\n'\nelse\n  printf '\\nN8N_REBOOT_REQUIRED=0\\n'\nfi\nN8N_MAINTENANCE",
         "cwd": "/"
       },
       "position": [
@@ -135,7 +135,7 @@
     "timezone": "Europe/London",
     "saveDataSuccessExecution": "all",
     "saveDataErrorExecution": "all",
-    "executionTimeout": 7200
+    "executionTimeout": 14400
   },
   "pinData": {},
   "tags": []

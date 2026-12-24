@@ -7,7 +7,12 @@ const {setup} = require('/scripts/vps-ssh-setup.cjs');
 const {createRequire} = require('node:module');
 const root=createRequire('/usr/local/lib/node_modules/n8n/package.json');
 const native=createRequire(root.resolve('n8n-nodes-base/package.json'));
-assert.equal(typeof native('node-ssh').NodeSSH, 'function');
+const {NodeSSH} = native('node-ssh');
+assert.equal(typeof NodeSSH, 'function');
+process.env.N8N_WEEKLY_SSH_TEST = '1';
+const weekly = require('/engine/weekly-ssh.cjs');
+assert.equal(weekly.loadTransport(), NodeSSH);
+assert.equal(weekly.DEADLINE_MS, 46*60*1000);
 const type=Buffer.from('ssh-ed25519');
 const size=Buffer.alloc(4);size.writeUInt32BE(type.length);
 const hostKey=Buffer.concat([size,type,Buffer.from('fake-key')]);
@@ -85,15 +90,34 @@ const forced="case \"$SSH_ORIGINAL_COMMAND\" in status) cat /proc/sys/kernel/ran
 
   await assert.rejects(setup({...payload,expected_key:'ssh-ed25519 different'},SSH));
   await assert.rejects(setup({...payload,forced_command:'reboot now'},SSH));
+  // Exercise the actual transport class with a simulated stalled SSH command.
+  NodeSSH.prototype.execCommand = async function(command) {
+    if (command.includes('stalled')) return new Promise(() => {});
+    return {code:0,stdout:'N8N_REBOOT_REQUIRED=1',stderr:''};
+  };
+  let disposed=0;
+  NodeSSH.prototype.dispose = function() { disposed++; };
+  weekly.install(NodeSSH, 20);
+  const marker = '# N8N_WEEKLY_SSH_V2';
+  assert.equal((await new NodeSSH().execCommand(marker+' stalled')).code, 124);
+  assert.equal(disposed, 1);
+  assert.equal((await new NodeSSH().execCommand(marker+' healthy')).code, 0);
+  assert.equal((await new NodeSSH().execCommand('unrelated healthy command')).code, 0);
+  assert.equal(disposed, 1);
   const wf=require('/tmp/vps-generated.json');
   const results=wf.nodes.filter(n=>n.name.startsWith('Result '));
   assert.equal(results.length,3);
-  const outputs=results.map((n,i)=>new Function('$input',n.parameters.jsCode)({first:()=>({json:{code:i===1?100:0,stdout:'N8N_REBOOT_REQUIRED=1'}})})[0]);
+  const outputs=results.map((n,i)=>new Function('$input',n.parameters.jsCode)({first:()=>({json:{code:i===1?124:0,stdout:'N8N_REBOOT_REQUIRED=1'}})})[0]);
   assert.equal(outputs[0].json.update_status,'success');
   assert.equal(outputs[1].json.update_status,'failed');
+  assert.equal(outputs[1].json.failure_reason,'timeout_unconfirmed');
+  const offline = new Function('$input',results[1].parameters.jsCode)({first:()=>({json:{error:'connection refused'}})})[0];
+  assert.equal(offline.json.update_status,'failed');
+  assert.equal(offline.json.failure_reason,'ssh_error');
   assert.equal(outputs[2].json.update_status,'success');
   const summary=wf.nodes.find(n=>n.name==='VPS reboot summary');
   const final=new Function('$',summary.parameters.jsCode)(name=>({first:()=>outputs[results.findIndex(n=>n.name===name)]}));
   assert.equal(final.length,3);
   process.stdout.write(root('flatted').stringify({resultData:{runData:{'VPS reboot summary':[{data:{main:[final]}}]}}}));
 })().catch(error=>{console.error(error);process.exitCode=1;});
+

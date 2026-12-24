@@ -540,6 +540,24 @@ the final run still fails if any update failed. Saved progress helps retain earl
 results if a host/Docker update interrupts n8n. Service interruption during host
 package upgrades is possible even without a reboot. Package updates never reboot.
 
+The current weekly workflow has a four-hour budget for a small fleet, scaled
+for larger inventories. Each server runs its apt work in a separate transient
+systemd service, with a 45-minute remote wait and a 46-minute SSH command
+deadline. A timeout is an **unconfirmed result**, not proof the packages failed:
+apt may continue safely in its service, holding the maintenance lock. The
+workflow records the failure and attempts the remaining servers. Do not retry
+until the previous unit has finished. Use `sudo systemctl list-units 'n8n-weekly-apt-*'`
+and `sudo journalctl -u 'n8n-weekly-apt-*' --no-pager` on the affected VPS
+to inspect it. Normal package errors and offline SSH targets also continue.
+
+After deploying this change with `sudo n8n-live update`, run
+`sudo n8n-live vps-list` to see the current saved names, IPs, internal IDs and
+execution order without restarting services. Run `sudo n8n-live vps` and choose
+**Rebuild** (4), then publish **VPS weekly updates** again in n8n. This is
+required because the existing live workflow is intentionally preserved by
+normal repository updates. Its Monday midnight UK schedule is unchanged.
+Existing execution history is not rewritten by an inventory change.
+
 The n8n host is detected from the editor URL/local addresses, or can be explicitly
 marked during setup. Protected host addresses are stored privately. It is included
 in updates and reboot-required notices but is excluded from Telegram reboots at
@@ -713,3 +731,4 @@ older list uses that message's mapping. Missing, completed or stale targets fail
 without affecting another task. Command mutations and message deduplication commit
 together, so replaying `done 2` cannot complete the next task after renumbering.
 No stored task IDs, source notes or completion history are rewritten.
+

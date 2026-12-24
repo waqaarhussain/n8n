@@ -164,3 +164,20 @@ def test_menu_rebuild_and_exit(manager, monkeypatch):
     assert vps.manage(manager[0])
     inputs(monkeypatch, ['0'])
     assert not vps.manage(manager[0])
+
+
+
+def test_saved_vps_listing_is_read_only_and_uses_update_order(manager, capsys):
+    settings, server, imports, _ = manager
+    server['is_n8n_host'] = True
+    settings['servers'].append(dict(server, id='000000000002', name='Other VPS',
+                                    host='192.0.2.2', is_n8n_host=False))
+    vps.save(settings)
+    before = vps.CONFIG.read_bytes()
+    vps.list_saved()
+    output = capsys.readouterr().out
+    assert output.index('Other VPS') < output.index('Example VPS')
+    assert '192.0.2.1:22 | ID 000000000001 [n8n host]' in output
+    assert 'original-secret' not in output
+    assert vps.CONFIG.read_bytes() == before
+    imports.assert_not_called()
