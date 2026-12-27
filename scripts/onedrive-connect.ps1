@@ -85,7 +85,7 @@ function Invoke-PrivateProcess([string]$Executable, [string[]]$Arguments) {
 
 if ($TestOnly) { return }
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$downloadDir = Join-Path $env:TEMP ('n8n-onedrive-' + [guid]::NewGuid().ToString('N'))
+$downloadDir = Join-Path $env:TEMP ('onedrive-backup-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $downloadDir | Out-Null
 try {
     if (-not $RcloneVersion) {
@@ -106,7 +106,7 @@ try {
     $connection = Get-ConnectionToken $privateOutput
     Set-Clipboard -Value $connection
     Write-Host 'Connected. Token copied to your clipboard.'
-    Write-Host 'Paste it into the HIDDEN token prompt on your VPS, then press Enter.'
+    Write-Host 'Paste it into the HIDDEN OneDrive token prompt on your VPS, or the masked token field in the private hosted site's settings.'
     Write-Host 'Do not paste it into chat. Clear your clipboard afterwards.'
 } finally {
     Remove-Item -LiteralPath $downloadDir -Recurse -Force -ErrorAction SilentlyContinue
