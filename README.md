@@ -565,6 +565,11 @@ The n8n host is detected from the editor URL/local addresses, or can be explicit
 marked during setup. Protected host addresses are stored privately. It is included
 in updates and reboot-required notices but is excluded from Telegram reboots at
 both selection and execution time. Reboot it manually when appropriate.
+Generated weekly workflows use list-only `needrestart` mode on this host to avoid
+restarting the controller's services during its own update. Other servers retain
+automatic service restarts. Review the host's pending restarts and complete them
+during a planned maintenance window; a normal reboot-required notice may not
+cover every service restart.
 
 For eligible remote VPSs, setup installs a dedicated Ed25519 public key with an
 OpenSSH forced command and `restrict`: it can only request an immediate reboot or read the kernel boot ID,

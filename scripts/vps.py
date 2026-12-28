@@ -355,6 +355,11 @@ def build_workflow(servers):
             'position':[x,0], 'parameters':{'jsCode':'return [{json: {vps_name: '+json.dumps(server['name'])+'}}];'}})
         ssh = json.loads(json.dumps(template['nodes'][3]))
         ssh.update(id='ssh-'+server['id'], name=ssh_name, position=[x+240,0], onError='continueRegularOutput', alwaysOutputData=True)
+        # Keep the workflow's own host from restarting its services during apt.
+        # Other VPSs retain the template's automatic service restart policy.
+        if server.get('is_n8n_host'):
+            ssh['parameters']['command'] = ssh['parameters']['command'].replace(
+                'NEEDRESTART_MODE=a', 'NEEDRESTART_MODE=l', 1)
         if server.get('username', 'root') != 'root':
             ssh['parameters']['command'] = 'sudo -n /bin/bash -c ' + shlex.quote(ssh['parameters']['command'])
         ssh['credentials'] = {'sshPassword':{'id':server['credential_id'], 'name':server['credential_name']}}

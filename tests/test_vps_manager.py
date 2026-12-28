@@ -181,3 +181,27 @@ def test_saved_vps_listing_is_read_only_and_uses_update_order(manager, capsys):
     assert 'original-secret' not in output
     assert vps.CONFIG.read_bytes() == before
     imports.assert_not_called()
+
+
+@pytest.mark.parametrize('username', ['root', 'operator'])
+def test_rebuild_keeps_n8n_restart_mode_list_only(manager, username):
+    _, remote, _, _ = manager
+    host = dict(remote, id='000000000002', name='Controller', host='192.0.2.10',
+                username=username, is_n8n_host=True)
+    added = dict(remote, id='000000000003', name='New VPS', host='192.0.2.3')
+    # Adding a server regenerates the workflow from the original template.
+    for servers in ([host, remote], [host, remote, added]):
+        workflow = vps.build_workflow(servers)
+        ssh_nodes = [n for n in workflow['nodes'] if n['type'] == 'n8n-nodes-base.ssh']
+        assert ssh_nodes[-1]['id'] == 'ssh-' + host['id']
+        for node in ssh_nodes[:-1]:
+            command = node['parameters']['command']
+            assert 'NEEDRESTART_MODE=a' in command
+            assert 'NEEDRESTART_MODE=l' not in command
+        command = ssh_nodes[-1]['parameters']['command']
+        assert 'NEEDRESTART_MODE=l' in command
+        assert 'NEEDRESTART_MODE=a' not in command
+        assert command.startswith('sudo -n /bin/bash -c ') == (username == 'operator')
+        assert workflow['nodes'][0]['parameters']['rule']['interval'][0]['expression'] == '0 0 * * 1'
+        assert workflow['settings']['timezone'] == 'Europe/London'
+        assert workflow['active'] is False
